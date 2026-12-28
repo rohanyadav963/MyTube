@@ -2,6 +2,11 @@
 
 Modern offline native Android media player built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Coil Compose**, and **AndroidX Media3 (ExoPlayer / UI / Session)**.
 
+## Direct Downloads
+
+- **Android APK (`3.2 MB`):** [Download MyTube-Latest.apk](https://github.com/rohanyadav963/MyTube/raw/main/releases/MyTube-Latest.apk)
+- **Full Source Code ZIP:** [Download main.zip](https://github.com/rohanyadav963/MyTube/archive/refs/heads/main.zip)
+
 ## Features
 
 - **System Videos (`MyTube`)** — Scans all accessible device videos (including `Download/YouTube_Videos/` with matching `.jpg` thumbnails), folder filter chips, real-time search, red watch-progress bars, and cached video frame thumbnails.
