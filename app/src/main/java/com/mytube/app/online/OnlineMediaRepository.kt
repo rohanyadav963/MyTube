@@ -26,7 +26,9 @@ import java.util.Locale
  * Wraps NewPipeExtractor calls on [Dispatchers.IO] to power ad-free Trending (India),
  * Subscriptions feed, Search + autocomplete, and adaptive 1080p+ stream extraction.
  */
-class OnlineMediaRepository {
+class OnlineMediaRepository(
+    private val hybridExtractor: HybridWebViewExtractor? = null
+) {
 
     init {
         ensureInitialized()
@@ -46,6 +48,23 @@ class OnlineMediaRepository {
         if (trimmed.isEmpty()) return@withContext emptyList()
         ensureInitialized()
         val searchExtractor = ServiceList.YouTube.getSearchExtractor(trimmed)
+        searchExtractor.forceContentCountry(INDIA_COUNTRY)
+        searchExtractor.forceLocalization(INDIA_LOCALIZATION)
+        searchExtractor.fetchPage()
+        mapStreamItems(searchExtractor.initialPage.items)
+    }
+
+    /**
+     * Uses NewPipe's `music_songs` content filter to search YT Music tracks directly.
+     */
+    suspend fun searchYouTubeMusic(query: String): List<OnlineVideoItem> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim().ifEmpty { "trending songs india" }
+        ensureInitialized()
+        val searchExtractor = ServiceList.YouTube.getSearchExtractor(
+            trimmed,
+            listOf(MUSIC_SONGS_FILTER),
+            ""
+        )
         searchExtractor.forceContentCountry(INDIA_COUNTRY)
         searchExtractor.forceLocalization(INDIA_LOCALIZATION)
         searchExtractor.fetchPage()
@@ -85,7 +104,54 @@ class OnlineMediaRepository {
         mapStreamItems(tabExtractor.initialPage.items).take(limit)
     }
 
-    suspend fun extractStreamData(videoUrl: String): OnlineStreamData = withContext(Dispatchers.IO) {
+    /**
+     * Tiered hybrid extraction pipeline:
+     * 1. In-memory [StreamCacheManager] LRU cache (instant start)
+     * 2. Primary fast engine: NewPipeExtractor
+     * 3. Secondary fallback engine: Invisible [HybridWebViewExtractor] with Brave-style [AdShieldInterceptor]
+     */
+    suspend fun extractStreamData(
+        videoUrl: String,
+        fallbackMeta: OnlineVideoItem? = null,
+        bypassCache: Boolean = false
+    ): OnlineStreamData = withContext(Dispatchers.IO) {
+        if (!bypassCache) {
+            StreamCacheManager.get(videoUrl)?.let { return@withContext it }
+        }
+
+        val primaryResult = runCatching {
+            extractWithNewPipe(videoUrl)
+        }
+
+        primaryResult.getOrNull()?.let { data ->
+            StreamCacheManager.put(videoUrl, data)
+            return@withContext data
+        }
+
+        val primaryError = primaryResult.exceptionOrNull()
+
+        // Tier 3: Invisible Brave-style Hybrid WebView sniffer fallback
+        val fallbackData = hybridExtractor?.extractStreamFallback(videoUrl, fallbackMeta)
+        if (fallbackData != null) {
+            StreamCacheManager.put(videoUrl, fallbackData)
+            return@withContext fallbackData
+        }
+
+        throw (primaryError ?: IllegalStateException("Could not extract playable stream URLs."))
+    }
+
+    suspend fun extractWithHybridShield(
+        videoUrl: String,
+        fallbackMeta: OnlineVideoItem? = null
+    ): OnlineStreamData? = withContext(Dispatchers.IO) {
+        val data = hybridExtractor?.extractStreamFallback(videoUrl, fallbackMeta)
+        if (data != null) {
+            StreamCacheManager.put(videoUrl, data)
+        }
+        data
+    }
+
+    private fun extractWithNewPipe(videoUrl: String): OnlineStreamData {
         ensureInitialized()
         val info = StreamInfo.getInfo(ServiceList.YouTube, videoUrl)
 
@@ -192,7 +258,7 @@ class OnlineMediaRepository {
         val related = mapStreamItems(info.relatedItems).take(16)
         val durationMs = (info.duration.coerceAtLeast(0L)) * 1000L
 
-        OnlineStreamData(
+        return OnlineStreamData(
             videoUrl = videoUrl,
             title = info.name ?: "Video",
             channelName = info.uploaderName ?: "YouTube",
@@ -271,6 +337,7 @@ class OnlineMediaRepository {
     }
 
     companion object {
+        const val MUSIC_SONGS_FILTER = "music_songs"
         val INDIA_LOCALIZATION: Localization = Localization("en", "IN")
         val INDIA_COUNTRY: ContentCountry = ContentCountry("IN")
 

@@ -4,14 +4,29 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.mytube.app.online.AdShieldInterceptor
 import com.mytube.app.online.OnlineMediaRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class MyTubeApplication : Application() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
         createPlaybackNotificationChannel()
         initNewPipeExtractor()
+        initAdShield()
+    }
+
+    private fun initAdShield() {
+        AdShieldInterceptor.initFromCache(this)
+        appScope.launch {
+            AdShieldInterceptor.syncRulesIfNeeded(this@MyTubeApplication)
+        }
     }
 
     private fun initNewPipeExtractor() {
