@@ -5,7 +5,8 @@ import com.mytube.app.data.local.SubscribedChannelEntity
 
 enum class OnlineSubTab(val label: String) {
     TRENDING("Trending"),
-    SUBSCRIPTIONS("Subscriptions"),
+    MUSIC("Music"),
+    SUBSCRIPTIONS("Subs"),
     SEARCH("Search")
 }
 
@@ -85,6 +86,10 @@ data class OnlineUiState(
     val trendingVideos: List<OnlineVideoItem> = emptyList(),
     val isLoadingTrending: Boolean = false,
     val trendingError: String? = null,
+    val musicQuery: String = "",
+    val musicTracks: List<OnlineVideoItem> = emptyList(),
+    val isLoadingMusic: Boolean = false,
+    val musicError: String? = null,
     val subscribedChannels: List<SubscribedChannelEntity> = emptyList(),
     val subscriptionVideos: List<OnlineVideoItem> = emptyList(),
     val isLoadingSubscriptions: Boolean = false,

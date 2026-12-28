@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -74,6 +75,9 @@ fun OnlineScreen(
     state: OnlineUiState,
     onSelectSubTab: (OnlineSubTab) -> Unit,
     onRefreshTrending: () -> Unit,
+    onMusicQueryChange: (String) -> Unit,
+    onSubmitMusicSearch: (String) -> Unit,
+    onMusicTrackClick: (OnlineVideoItem) -> Unit,
     onRefreshSubscriptions: () -> Unit,
     onUnsubscribeChannel: (String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -83,7 +87,7 @@ fun OnlineScreen(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxSize()) {
-        // 3 Clean Sub-tabs: Trending | Subscriptions | Search
+        // 4 Clean Sub-tabs: Trending | Music | Subs | Search
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -180,6 +184,18 @@ fun OnlineScreen(
                 modifier = Modifier.weight(1f)
             )
 
+            OnlineSubTab.MUSIC -> MusicOnlineSubTab(
+                query = state.musicQuery,
+                tracks = state.musicTracks,
+                isLoading = state.isLoadingMusic,
+                error = state.musicError,
+                onQueryChange = onMusicQueryChange,
+                onSubmitSearch = onSubmitMusicSearch,
+                onTrackClick = onMusicTrackClick,
+                onDownloadAudio = { track -> onDownloadClick(track, DownloadFormat.AUDIO_ONLY) },
+                modifier = Modifier.weight(1f)
+            )
+
             OnlineSubTab.SUBSCRIPTIONS -> SubscriptionsSubTab(
                 channels = state.subscribedChannels,
                 videos = state.subscriptionVideos,
@@ -204,6 +220,146 @@ fun OnlineScreen(
                 onDownloadClick = onDownloadClick,
                 modifier = Modifier.weight(1f)
             )
+        }
+    }
+}
+
+@Composable
+private fun MusicOnlineSubTab(
+    query: String,
+    tracks: List<OnlineVideoItem>,
+    isLoading: Boolean,
+    error: String?,
+    onQueryChange: (String) -> Unit,
+    onSubmitSearch: (String) -> Unit,
+    onTrackClick: (OnlineVideoItem) -> Unit,
+    onDownloadAudio: (OnlineVideoItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val context = LocalContext.current
+
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .height(44.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(YouTubeSurfaceVariant)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = YouTubeTextSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search YT Music songs (audio-only)...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = YouTubeTextSecondary
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.titleSmall.copy(color = YouTubeTextPrimary),
+                    cursorBrush = SolidColor(YouTubeRed),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            keyboardController?.hide()
+                            onSubmitSearch(query)
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Close, "Clear", tint = YouTubeTextSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        when {
+            isLoading && tracks.isEmpty() -> LoadingCenter("Loading YT Music...", Modifier.weight(1f))
+            error != null && tracks.isEmpty() -> ErrorCenter(error, { onSubmitSearch(query) }, Modifier.weight(1f))
+            tracks.isEmpty() -> ErrorCenter("No songs found. Try another search.", { onSubmitSearch(query) }, Modifier.weight(1f))
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)
+                ) {
+                    item(key = "yt_music_hdr") {
+                        Text(
+                            text = "YT Music • Audio Stream • Background Play",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = YouTubeTextSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
+                    items(items = tracks, key = { "music_${it.url}" }) { track ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onTrackClick(track) }
+                                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(YouTubeSurfaceElevated)
+                            ) {
+                                if (!track.thumbnailUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(track.thumbnailUrl)
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = track.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = YouTubeTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "${track.channelName} • ${track.formattedDuration}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = YouTubeTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { onDownloadAudio(track) }) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Rounded.Download,
+                                    contentDescription = "Download audio",
+                                    tint = YouTubeTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

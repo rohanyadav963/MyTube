@@ -43,6 +43,7 @@ import com.mytube.app.ui.components.AppTopBar
 import com.mytube.app.ui.components.CompressionSheet
 import com.mytube.app.ui.components.DeleteConfirmationDialog
 import com.mytube.app.ui.components.DeletePlaylistDialog
+import com.mytube.app.ui.components.FloatingVideoMiniPlayer
 import com.mytube.app.ui.components.MiniMusicPlayer
 import com.mytube.app.ui.components.MyTubeBottomNavBar
 import com.mytube.app.ui.components.PermissionScreen
@@ -127,7 +128,9 @@ fun MyTubeApp(
                     isSearchExpanded = uiState.isSearchExpanded,
                     searchQuery = uiState.searchQuery,
                     isRefreshing = if (uiState.selectedTab == MainTab.ONLINE) {
-                        uiState.onlineState.isLoadingTrending || uiState.onlineState.isLoadingSubscriptions
+                        uiState.onlineState.isLoadingTrending ||
+                            uiState.onlineState.isLoadingMusic ||
+                            uiState.onlineState.isLoadingSubscriptions
                     } else {
                         uiState.isRefreshing
                     },
@@ -139,7 +142,9 @@ fun MyTubeApp(
             bottomBar = {
                 Column {
                     AnimatedVisibility(
-                        visible = uiState.audioPlayback.hasActiveTrack,
+                        visible = uiState.audioPlayback.hasActiveTrack &&
+                            uiState.activeVideo == null &&
+                            uiState.onlineState.activeOnlineStream == null,
                         enter = slideInVertically { it } + fadeIn(),
                         exit = slideOutVertically { it } + fadeOut()
                     ) {
@@ -175,6 +180,9 @@ fun MyTubeApp(
                             state = uiState.onlineState,
                             onSelectSubTab = viewModel::selectOnlineSubTab,
                             onRefreshTrending = viewModel::loadOnlineTrending,
+                            onMusicQueryChange = viewModel::updateOnlineMusicQuery,
+                            onSubmitMusicSearch = viewModel::loadOnlineMusic,
+                            onMusicTrackClick = viewModel::playOnlineMusicTrack,
                             onRefreshSubscriptions = viewModel::loadSubscriptionFeed,
                             onUnsubscribeChannel = viewModel::unsubscribeChannel,
                             onSearchQueryChange = viewModel::updateOnlineSearchQuery,
@@ -320,7 +328,7 @@ fun MyTubeApp(
 
         // Offline Video Player overlay
         val activeVideo = uiState.activeVideo
-        if (activeVideo != null) {
+        if (activeVideo != null && (!uiState.isVideoMinimized || uiState.isInPipMode)) {
             VideoPlayerScreen(
                 video = activeVideo,
                 upNextVideos = uiState.videoUpNextQueue,
@@ -330,13 +338,13 @@ fun MyTubeApp(
                 onAddToPlaylist = viewModel::requestAddVideoToPlaylist,
                 onCompressVideo = viewModel::requestCompressVideo,
                 onEnterPipMode = onEnterPipMode,
-                onClose = viewModel::closeVideoPlayer
+                onClose = viewModel::minimizeVideoPlayer
             )
         }
 
-        // Online Ad-Free Streaming Player overlay (MergingMediaSource 1080p+, Subscribe, Background Play, Download)
+        // Online Ad-Free Streaming Player overlay (MergingMediaSource 1080p+, Subscribe, Background Play, Download, Hybrid Shield)
         val activeOnline = uiState.onlineState.activeOnlineStream
-        if (activeOnline != null) {
+        if (activeOnline != null && (!uiState.isVideoMinimized || uiState.isInPipMode)) {
             OnlineVideoPlayerScreen(
                 streamData = activeOnline,
                 isSubscribed = uiState.onlineState.isChannelSubscribed(activeOnline.channelUrl),
@@ -358,8 +366,21 @@ fun MyTubeApp(
                         viewModel.downloadOnlineVideoItem(related, format)
                     }
                 },
+                onRequestHybridFallback = viewModel::requestHybridFallbackForStream,
                 onEnterPipMode = onEnterPipMode,
-                onClose = viewModel::closeOnlinePlayer
+                onClose = viewModel::minimizeVideoPlayer
+            )
+        }
+
+        // Draggable YouTube-style in-app floating video mini-player
+        if (uiState.isVideoMinimized && !uiState.isInPipMode && (activeVideo != null || activeOnline != null)) {
+            FloatingVideoMiniPlayer(
+                title = activeVideo?.title ?: activeOnline?.title.orEmpty(),
+                onExpand = viewModel::expandVideoPlayer,
+                onClose = viewModel::closeAndStopVideoPlayer,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 84.dp)
             )
         }
 

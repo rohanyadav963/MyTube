@@ -26,8 +26,11 @@ import com.mytube.app.data.preferences.PlaylistStore
 import com.mytube.app.data.repository.LocalMediaRepository
 import com.mytube.app.media.AudioPlayerController
 import com.mytube.app.media.MediaCompressor
+import com.mytube.app.media.SharedPlayerManager
+import com.mytube.app.online.HybridWebViewExtractor
 import com.mytube.app.online.OnlineDownloadManager
 import com.mytube.app.online.OnlineMediaRepository
+import com.mytube.app.online.StreamCacheManager
 import com.mytube.app.ui.state.HiddenFilter
 import com.mytube.app.ui.state.MainTab
 import com.mytube.app.ui.state.MyTubeUiState
@@ -56,7 +59,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = LocalMediaRepository(application, progressStore, hiddenMediaStore)
     private val database = MyTubeDatabase.getInstance(application)
     private val subscriptionDao = database.subscribedChannelDao()
-    private val onlineRepository = OnlineMediaRepository()
+    private val onlineRepository = OnlineMediaRepository(HybridWebViewExtractor(application))
     private val onlineDownloadManager = OnlineDownloadManager(application)
     private val compressor = MediaCompressor(application)
     val audioController = AudioPlayerController(application)
@@ -64,6 +67,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var compressionJob: Job? = null
     private var suggestionJob: Job? = null
     private var onlineSearchJob: Job? = null
+    private var onlineMusicJob: Job? = null
     private var extractStreamJob: Job? = null
     private var onlineDownloadJob: Job? = null
 
@@ -162,10 +166,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (tab == MainTab.ONLINE) {
             val online = _uiState.value.onlineState
-            if (online.selectedSubTab == OnlineSubTab.TRENDING && online.trendingVideos.isEmpty() && !online.isLoadingTrending) {
-                loadOnlineTrending()
-            } else if (online.selectedSubTab == OnlineSubTab.SUBSCRIPTIONS && online.subscriptionVideos.isEmpty() && !online.isLoadingSubscriptions) {
-                loadSubscriptionFeed()
+            when (online.selectedSubTab) {
+                OnlineSubTab.TRENDING -> if (online.trendingVideos.isEmpty() && !online.isLoadingTrending) {
+                    loadOnlineTrending()
+                }
+                OnlineSubTab.MUSIC -> if (online.musicTracks.isEmpty() && !online.isLoadingMusic) {
+                    loadOnlineMusic(online.musicQuery)
+                }
+                OnlineSubTab.SUBSCRIPTIONS -> if (online.subscriptionVideos.isEmpty() && !online.isLoadingSubscriptions) {
+                    loadSubscriptionFeed()
+                }
+                OnlineSubTab.SEARCH -> Unit
             }
         }
     }
@@ -202,21 +213,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val latestProgress = repository.getVideoProgress(video.filePath)
         val queue = (customQueue ?: _uiState.value.filteredVideos.ifEmpty { _uiState.value.visibleVideos })
             .filterNot { it.id == video.id }
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            state.copy(
                 activeVideo = video.copy(watchProgressMs = latestProgress),
                 videoUpNextQueue = queue,
+                isVideoMinimized = false,
+                isNowPlayingExpanded = false,
+                isInPipMode = false,
+                onlineState = state.onlineState.copy(activeOnlineStream = null)
+            )
+        }
+    }
+
+    fun minimizeVideoPlayer() {
+        _uiState.update { state ->
+            if (state.activeVideo != null || state.onlineState.activeOnlineStream != null) {
+                state.copy(isVideoMinimized = true, isInPipMode = false)
+            } else {
+                state
+            }
+        }
+    }
+
+    fun expandVideoPlayer() {
+        _uiState.update {
+            it.copy(
+                isVideoMinimized = false,
                 isNowPlayingExpanded = false
             )
         }
     }
 
     fun closeVideoPlayer() {
-        _uiState.update {
-            it.copy(
+        closeAndStopVideoPlayer()
+    }
+
+    fun closeAndStopVideoPlayer() {
+        runCatching {
+            val player = SharedPlayerManager.getPlayer(getApplication())
+            player.pause()
+            player.stop()
+            player.clearMediaItems()
+        }
+        SharedPlayerManager.clearLoadedSourceKey()
+        _uiState.update { state ->
+            state.copy(
                 activeVideo = null,
                 videoUpNextQueue = emptyList(),
-                isInPipMode = false
+                isVideoMinimized = false,
+                isInPipMode = false,
+                onlineState = state.onlineState.copy(activeOnlineStream = null)
             )
         }
     }
@@ -252,6 +298,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playAudio(audio: AudioItem, customQueue: List<AudioItem>? = null) {
         val currentList = customQueue ?: _uiState.value.filteredAudios.ifEmpty { _uiState.value.visibleAudios }
+        _uiState.update { state ->
+            state.copy(
+                activeVideo = null,
+                videoUpNextQueue = emptyList(),
+                isVideoMinimized = false,
+                isInPipMode = false,
+                onlineState = state.onlineState.copy(activeOnlineStream = null)
+            )
+        }
+        SharedPlayerManager.clearLoadedSourceKey()
         audioController.playTrack(audio, currentList)
     }
 
@@ -736,6 +792,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             OnlineSubTab.TRENDING -> if (online.trendingVideos.isEmpty() && !online.isLoadingTrending) {
                 loadOnlineTrending()
             }
+            OnlineSubTab.MUSIC -> if (online.musicTracks.isEmpty() && !online.isLoadingMusic) {
+                loadOnlineMusic(online.musicQuery)
+            }
             OnlineSubTab.SUBSCRIPTIONS -> if (online.subscribedChannels.isNotEmpty() && online.subscriptionVideos.isEmpty() && !online.isLoadingSubscriptions) {
                 loadSubscriptionFeed()
             }
@@ -759,6 +818,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+                StreamCacheManager.prefetchTopItems(viewModelScope, items, maxCount = 5) { url ->
+                    onlineRepository.extractStreamData(url)
+                }
             } catch (e: Exception) {
                 _uiState.update { state ->
                     state.copy(
@@ -766,6 +828,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             isLoadingTrending = false,
                             trendingError = e.localizedMessage ?: "Failed to load Trending videos. Check internet connection."
                         )
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateOnlineMusicQuery(query: String) {
+        _uiState.update { state ->
+            state.copy(onlineState = state.onlineState.copy(musicQuery = query))
+        }
+    }
+
+    fun loadOnlineMusic(query: String) {
+        val trimmed = query.trim()
+        onlineMusicJob?.cancel()
+        onlineMusicJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    onlineState = state.onlineState.copy(
+                        musicQuery = trimmed,
+                        isLoadingMusic = true,
+                        musicError = null
+                    )
+                )
+            }
+            try {
+                val tracks = onlineRepository.searchYouTubeMusic(trimmed)
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            musicTracks = tracks,
+                            isLoadingMusic = false,
+                            musicError = if (tracks.isEmpty()) "No songs found." else null
+                        )
+                    )
+                }
+                StreamCacheManager.prefetchTopItems(viewModelScope, tracks, maxCount = 5) { url ->
+                    onlineRepository.extractStreamData(url)
+                }
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            isLoadingMusic = false,
+                            musicError = e.localizedMessage ?: "Failed to load Online Music."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun playOnlineMusicTrack(track: OnlineVideoItem) {
+        extractStreamJob?.cancel()
+        extractStreamJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    onlineState = state.onlineState.copy(
+                        isExtractingStream = true,
+                        extractingVideoTitle = track.title,
+                        streamError = null
+                    )
+                )
+            }
+            try {
+                val streamData = onlineRepository.extractStreamData(track.url, fallbackMeta = track)
+                val audioUrl = streamData.effectiveBackgroundAudioUrl
+                    ?: throw IllegalStateException("No playable audio stream found for this song.")
+
+                SharedPlayerManager.clearLoadedSourceKey()
+                _uiState.update { state ->
+                    state.copy(
+                        activeVideo = null,
+                        videoUpNextQueue = emptyList(),
+                        isVideoMinimized = false,
+                        isInPipMode = false,
+                        isNowPlayingExpanded = true,
+                        onlineState = state.onlineState.copy(
+                            isExtractingStream = false,
+                            extractingVideoTitle = null,
+                            activeOnlineStream = null
+                        )
+                    )
+                }
+                audioController.playOnlineAudio(
+                    streamId = streamData.videoUrl,
+                    title = streamData.title,
+                    channelName = streamData.channelName,
+                    artworkUrl = streamData.thumbnailUrl ?: track.thumbnailUrl,
+                    audioStreamUrl = audioUrl,
+                    durationMs = streamData.durationMs.takeIf { it > 0L } ?: (track.durationSec * 1000L),
+                    startPositionMs = 0L
+                )
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            isExtractingStream = false,
+                            extractingVideoTitle = null,
+                            streamError = e.localizedMessage ?: "Failed to play song."
+                        ),
+                        userMessage = e.localizedMessage ?: "Failed to play online song."
                     )
                 }
             }
@@ -810,6 +974,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             subscriptionsError = if (aggregated.isEmpty()) "Could not load uploads from subscribed channels." else null
                         )
                     )
+                }
+                StreamCacheManager.prefetchTopItems(viewModelScope, aggregated, maxCount = 5) { url ->
+                    onlineRepository.extractStreamData(url)
                 }
             } catch (e: Exception) {
                 _uiState.update { state ->
@@ -906,6 +1073,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+                StreamCacheManager.prefetchTopItems(viewModelScope, results, maxCount = 5) { url ->
+                    onlineRepository.extractStreamData(url)
+                }
             } catch (e: Exception) {
                 _uiState.update { state ->
                     state.copy(
@@ -926,6 +1096,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { state ->
                 state.copy(
                     activeVideo = null,
+                    isVideoMinimized = false,
+                    isInPipMode = false,
                     isNowPlayingExpanded = false,
                     onlineState = state.onlineState.copy(
                         isExtractingStream = true,
@@ -935,9 +1107,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                val streamData = onlineRepository.extractStreamData(video.url)
+                val streamData = onlineRepository.extractStreamData(video.url, fallbackMeta = video)
                 _uiState.update { state ->
                     state.copy(
+                        isVideoMinimized = false,
                         onlineState = state.onlineState.copy(
                             isExtractingStream = false,
                             extractingVideoTitle = null,
@@ -960,6 +1133,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun requestHybridFallbackForStream(streamData: OnlineStreamData) {
+        extractStreamJob?.cancel()
+        extractStreamJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    userMessage = "Switching to Hybrid Shield stream..."
+                )
+            }
+            val fallbackMeta = OnlineVideoItem(
+                url = streamData.videoUrl,
+                title = streamData.title,
+                channelName = streamData.channelName,
+                channelUrl = streamData.channelUrl,
+                channelAvatarUrl = streamData.channelAvatarUrl,
+                thumbnailUrl = streamData.thumbnailUrl,
+                durationSec = streamData.durationMs / 1000L,
+                formattedDuration = streamData.formattedDuration,
+                viewCount = 0L,
+                formattedViews = streamData.viewCountText,
+                uploadDateText = streamData.uploadDateText
+            )
+            val fallbackData = onlineRepository.extractWithHybridShield(
+                videoUrl = streamData.videoUrl,
+                fallbackMeta = fallbackMeta
+            )
+            if (fallbackData != null) {
+                SharedPlayerManager.clearLoadedSourceKey()
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            activeOnlineStream = fallbackData
+                        )
+                    )
+                }
+            } else {
+                _uiState.update { state ->
+                    state.copy(
+                        userMessage = "Hybrid Shield could not recover a direct stream for this video."
+                    )
+                }
+            }
+        }
+    }
+
     fun dismissOnlineStreamExtraction() {
         extractStreamJob?.cancel()
         extractStreamJob = null
@@ -974,12 +1191,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeOnlinePlayer() {
-        _uiState.update { state ->
-            state.copy(
-                isInPipMode = false,
-                onlineState = state.onlineState.copy(activeOnlineStream = null)
-            )
-        }
+        closeAndStopVideoPlayer()
     }
 
     fun switchOnlineToBackgroundPlay(streamData: OnlineStreamData, positionMs: Long) {
@@ -987,6 +1199,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (audioUrl.isNullOrBlank()) {
             _uiState.update { it.copy(userMessage = "No audio stream available for background play.") }
             return
+        }
+        SharedPlayerManager.clearLoadedSourceKey()
+        _uiState.update { state ->
+            state.copy(
+                activeVideo = null,
+                isVideoMinimized = false,
+                isInPipMode = false,
+                onlineState = state.onlineState.copy(activeOnlineStream = null),
+                userMessage = "Playing audio in background"
+            )
         }
         audioController.playOnlineAudio(
             streamId = streamData.videoUrl,
@@ -997,13 +1219,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             durationMs = streamData.durationMs,
             startPositionMs = positionMs
         )
-        _uiState.update { state ->
-            state.copy(
-                isInPipMode = false,
-                onlineState = state.onlineState.copy(activeOnlineStream = null),
-                userMessage = "Playing audio in background"
-            )
-        }
     }
 
     fun downloadOnlineVideoItem(video: OnlineVideoItem, format: DownloadFormat) {
@@ -1022,7 +1237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                val streamData = onlineRepository.extractStreamData(video.url)
+                val streamData = onlineRepository.extractStreamData(video.url, fallbackMeta = video)
                 downloadOnlineStream(streamData, format)
             } catch (e: Exception) {
                 _uiState.update { state ->
@@ -1094,6 +1309,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.selectedTab == MainTab.ONLINE) {
             when (_uiState.value.onlineState.selectedSubTab) {
                 OnlineSubTab.TRENDING -> loadOnlineTrending()
+                OnlineSubTab.MUSIC -> loadOnlineMusic(_uiState.value.onlineState.musicQuery)
                 OnlineSubTab.SUBSCRIPTIONS -> loadSubscriptionFeed()
                 OnlineSubTab.SEARCH -> {
                     val q = _uiState.value.onlineState.searchQuery
@@ -1114,6 +1330,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         compressionJob?.cancel()
         suggestionJob?.cancel()
         onlineSearchJob?.cancel()
+        onlineMusicJob?.cancel()
         extractStreamJob?.cancel()
         onlineDownloadJob?.cancel()
         audioController.release()

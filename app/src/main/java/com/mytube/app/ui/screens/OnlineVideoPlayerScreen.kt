@@ -126,6 +126,7 @@ import com.mytube.app.data.model.DownloadFormat
 import com.mytube.app.data.model.OnlineStreamData
 import com.mytube.app.data.model.OnlineStreamSource
 import com.mytube.app.data.model.OnlineVideoItem
+import com.mytube.app.media.SharedPlayerManager
 import com.mytube.app.media.VideoPlayerFactory
 import com.mytube.app.ui.components.OnlineVideoCard
 import com.mytube.app.ui.theme.PlayerOverlayScrim
@@ -163,6 +164,7 @@ fun OnlineVideoPlayerScreen(
     onDownloadFormat: (DownloadFormat) -> Unit,
     onSelectRelatedVideo: (OnlineVideoItem) -> Unit,
     onDownloadRelatedVideo: (OnlineVideoItem, DownloadFormat) -> Unit,
+    onRequestHybridFallback: (OnlineStreamData) -> Unit,
     onEnterPipMode: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -250,29 +252,49 @@ fun OnlineVideoPlayerScreen(
 
     var lastLoadedVideoUrl by remember { mutableStateOf<String?>(null) }
 
-    // Prepare stream with MergingMediaSource for adaptive streams (and instant progressive fallback)
+    var triedHybridShieldFallback by remember(streamData.videoUrl) { mutableStateOf(false) }
+
+    // Prepare stream only if not already loaded in SharedPlayerManager (zero reload when expanding mini-player!)
     LaunchedEffect(streamData.videoUrl, selectedQuality?.url, usingProgressiveFallback, retryNonce) {
         restoreFromTempHold()
-        playbackError = null
-        isBuffering = true
-        val isSameVideo = lastLoadedVideoUrl == streamData.videoUrl
-        val startPos = if (isSameVideo) {
-            currentPositionMs.takeIf { it > 0L && it < durationMs - 2_000L } ?: 0L
-        } else {
-            currentPositionMs = 0L
-            bufferedPositionMs = 0L
-            0L
+        SharedPlayerManager.ensureServiceStarted(context)
+        val expectedKey = when {
+            usingProgressiveFallback -> "online:${streamData.videoUrl}:muxed"
+            selectedQuality != null -> "online:${streamData.videoUrl}:${selectedQuality!!.url}"
+            else -> "online:${streamData.videoUrl}:muxed"
         }
-        lastLoadedVideoUrl = streamData.videoUrl
-        durationMs = streamData.durationMs.coerceAtLeast(1L)
-        VideoPlayerFactory.prepareOnlineStream(
-            player = exoPlayer,
-            streamData = streamData,
-            selectedQuality = selectedQuality,
-            forceProgressiveFallback = usingProgressiveFallback,
-            startPositionMs = startPos
-        )
-        exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+        val alreadyPlayingSameKey = SharedPlayerManager.getLoadedSourceKey() == expectedKey && retryNonce == 0
+
+        if (alreadyPlayingSameKey) {
+            isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING
+            isPlaying = exoPlayer.isPlaying
+            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration
+            durationMs = if (dur != C.TIME_UNSET && dur > 0L) dur else streamData.durationMs.coerceAtLeast(1L)
+            playbackError = null
+        } else {
+            playbackError = null
+            isBuffering = true
+            val isSameVideo = lastLoadedVideoUrl == streamData.videoUrl ||
+                SharedPlayerManager.getLoadedSourceKey()?.startsWith("online:${streamData.videoUrl}:") == true
+            val startPos = if (isSameVideo) {
+                exoPlayer.currentPosition.takeIf { it > 0L && it < durationMs - 2_000L } ?: currentPositionMs
+            } else {
+                currentPositionMs = 0L
+                bufferedPositionMs = 0L
+                0L
+            }
+            lastLoadedVideoUrl = streamData.videoUrl
+            durationMs = streamData.durationMs.coerceAtLeast(1L)
+            VideoPlayerFactory.prepareOnlineStream(
+                player = exoPlayer,
+                streamData = streamData,
+                selectedQuality = selectedQuality,
+                forceProgressiveFallback = usingProgressiveFallback,
+                startPositionMs = startPos
+            )
+            exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+        }
         controlsVisible = true
         interactionTick++
     }
@@ -295,11 +317,19 @@ fun OnlineVideoPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 val activeStream = latestStreamData
-                // Instant automatic fallback from MergingMediaSource to progressive muxed MP4
+                // 1. Instant automatic fallback from MergingMediaSource to progressive muxed MP4
                 if (!usingProgressiveFallback && activeStream.muxedStreamUrl != null) {
                     usingProgressiveFallback = true
                     isBuffering = true
                     playbackError = null
+                    return
+                }
+                // 2. Auto-trigger invisible Brave-style Hybrid WebView sniffer fallback once
+                if (!triedHybridShieldFallback) {
+                    triedHybridShieldFallback = true
+                    isBuffering = true
+                    playbackError = null
+                    onRequestHybridFallback(activeStream)
                     return
                 }
                 isBuffering = false
@@ -318,7 +348,7 @@ fun OnlineVideoPlayerScreen(
         onDispose {
             restoreFromTempHold()
             exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            // Do NOT release exoPlayer — SharedPlayerManager keeps it alive for mini-player & background play
         }
     }
 
@@ -327,9 +357,7 @@ fun OnlineVideoPlayerScreen(
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 restoreFromTempHold()
             }
-            if (event == Lifecycle.Event.ON_STOP && !isInPipMode) {
-                exoPlayer.pause()
-            }
+            // Keep audio playing in background via AudioPlaybackService when minimized or screen turns off
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }

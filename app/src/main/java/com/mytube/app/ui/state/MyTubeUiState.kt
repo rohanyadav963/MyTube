@@ -88,6 +88,7 @@ data class MyTubeUiState(
     val compressedFolderPath: String = "/storage/emulated/0/Download/MyTube_Compressed",
     val activeVideo: VideoItem? = null,
     val videoUpNextQueue: List<VideoItem> = emptyList(),
+    val isVideoMinimized: Boolean = false,
     val onlineState: OnlineUiState = OnlineUiState(),
     val isNowPlayingExpanded: Boolean = false,
     val isInPipMode: Boolean = false,

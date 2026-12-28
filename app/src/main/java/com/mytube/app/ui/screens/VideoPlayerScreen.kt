@@ -112,6 +112,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.mytube.app.data.model.VideoItem
+import com.mytube.app.media.SharedPlayerManager
 import com.mytube.app.media.VideoPlayerFactory
 import com.mytube.app.ui.components.VideoThumbnailImage
 import com.mytube.app.ui.theme.BadgeScrim
@@ -216,17 +217,26 @@ fun VideoPlayerScreen(
         isFullscreen = isLandscape
     }
 
-    // Prepare selected video with saved resume timestamp while preserving user's chosen speed
+    // Prepare selected video only if not already loaded in the shared persistent ExoPlayer
     LaunchedEffect(video.id) {
         restoreFromTempHold()
-        currentPositionMs = video.watchProgressMs
-        durationMs = video.durationMs.coerceAtLeast(1L)
-        VideoPlayerFactory.prepareVideo(
-            player = exoPlayer,
-            video = video,
-            resumePositionMs = video.watchProgressMs
-        )
-        exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+        SharedPlayerManager.ensureServiceStarted(context)
+        val sourceKey = "offline:${video.id}"
+        if (SharedPlayerManager.getLoadedSourceKey() != sourceKey) {
+            currentPositionMs = video.watchProgressMs
+            durationMs = video.durationMs.coerceAtLeast(1L)
+            VideoPlayerFactory.prepareVideo(
+                player = exoPlayer,
+                video = video,
+                resumePositionMs = video.watchProgressMs
+            )
+            exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+        } else {
+            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration
+            durationMs = if (dur != C.TIME_UNSET && dur > 0L) dur else video.durationMs.coerceAtLeast(1L)
+            isPlaying = exoPlayer.isPlaying
+        }
         controlsVisible = true
         interactionTick++
     }
@@ -269,7 +279,7 @@ fun VideoPlayerScreen(
             val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
             onSaveProgress(video.filePath, exoPlayer.currentPosition, dur)
             exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            // Do NOT release exoPlayer — SharedPlayerManager keeps it alive for mini-player & background play
         }
     }
 
@@ -277,12 +287,10 @@ fun VideoPlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 restoreFromTempHold()
-            }
-            if (event == Lifecycle.Event.ON_STOP && !isInPipMode) {
                 val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
                 onSaveProgress(video.filePath, exoPlayer.currentPosition, dur)
-                exoPlayer.pause()
             }
+            // Keep audio playing in background via AudioPlaybackService when minimized or screen turns off
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }

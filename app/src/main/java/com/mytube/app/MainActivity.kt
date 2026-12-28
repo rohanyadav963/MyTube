@@ -100,9 +100,14 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(AudioPlaybackService.EXTRA_OPEN_MUSIC_PLAYER, false) == true) {
-            viewModel.selectTab(MainTab.SYSTEM_AUDIO)
-            if (viewModel.uiState.value.audioPlayback.hasActiveTrack) {
-                viewModel.setNowPlayingExpanded(true)
+            val state = viewModel.uiState.value
+            if (state.activeVideo != null || state.onlineState.activeOnlineStream != null) {
+                viewModel.expandVideoPlayer()
+            } else {
+                viewModel.selectTab(MainTab.SYSTEM_AUDIO)
+                if (state.audioPlayback.hasActiveTrack) {
+                    viewModel.setNowPlayingExpanded(true)
+                }
             }
         }
     }

@@ -136,6 +136,8 @@ class AudioPlayerController(context: Context) {
         val mediaItems = effectiveQueue.map(::toMediaItem)
 
         scope.launch {
+            SharedPlayerManager.ensureServiceStarted(appContext)
+            SharedPlayerManager.clearLoadedSourceKey()
             val player = awaitController() ?: return@launch
             player.setMediaItems(mediaItems, startIndex, 0L)
             player.prepare()
@@ -189,6 +191,8 @@ class AudioPlayerController(context: Context) {
             .build()
 
         scope.launch {
+            SharedPlayerManager.ensureServiceStarted(appContext)
+            SharedPlayerManager.clearLoadedSourceKey()
             val player = awaitController() ?: return@launch
             player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
             player.prepare()
@@ -275,6 +279,7 @@ class AudioPlayerController(context: Context) {
         stopProgressPolling()
         controller?.stop()
         controller?.clearMediaItems()
+        SharedPlayerManager.clearLoadedSourceKey()
         currentQueue = emptyList()
         queueLookup.clear()
         _playbackState.value = AudioPlaybackState()
