@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rounded YouTube Red badge -->
+    <path
+        android:fillColor="#FF0033"
+        android:pathData="M30,36h48c6.6,0 12,5.4 12,12v12c0,6.6 -5.4,12 -12,12H30c-6.6,0 -12,-5.4 -12,-12V48C18,41.4 23.4,36 30,36z" />
+    <!-- Centered crisp white play triangle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M48,45l17,9 -17,9z" />
+</vector>

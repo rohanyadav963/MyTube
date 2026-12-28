@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MyTube</string>
+    <string name="music_app_name">MyTube Music</string>
+    <string name="audio_notification_channel_name">Music Playback</string>
+    <string name="audio_notification_channel_description">Controls for background audio playback in MyTube Music</string>
+</resources>
