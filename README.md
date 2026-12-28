@@ -4,11 +4,18 @@ Modern offline native Android media player built with **Kotlin**, **Jetpack Comp
 
 ## Direct Downloads
 
-- **Android APK (`3.2 MB`):** [Download MyTube-Latest.apk](https://github.com/rohanyadav963/MyTube/raw/main/releases/MyTube-Latest.apk)
+- **Android APK v2.0.0 (`4.4 MB`):** [Download mytube.apk](https://github.com/rohanyadav963/MyTube/raw/main/mytube.apk)
 - **Full Source Code ZIP:** [Download main.zip](https://github.com/rohanyadav963/MyTube/archive/refs/heads/main.zip)
 
 ## Features
 
+- **Online / Watch (100% Ad-Free)** — Dedicated `Online` tab powered by `NewPipeExtractor v0.26.5` + `OkHttp`:
+  - **Trending (India `IN`)** feed in native 16:9 YouTube cards.
+  - **Subscriptions** stored locally in **Room** (`SubscribedChannelEntity`) without Google login.
+  - **Search** with real-time autocomplete suggestions (`getSuggestionExtractor`).
+  - Adaptive **1080p+** streaming via Media3 **`MergingMediaSource`**, inheriting the `0.5x–4x` speed slider, left-hold `2x` reverse / right-hold `2x` forward, custom seekbar, and `5s` auto-hide controls.
+  - **Background Play** via `MediaSessionService` with lock-screen controls & sticky mini-player.
+  - Optional one-tap **Download** (Video `.mp4` + `.jpg` to `Download/YouTube_Videos/`, Audio + `.jpg` to `Download/YouTube_Audio/`).
 - **System Videos (`MyTube`)** — Scans all accessible device videos (including `Download/YouTube_Videos/` with matching `.jpg` thumbnails), folder filter chips, real-time search, red watch-progress bars, and cached video frame thumbnails.
 - **System Audio (`MyTube Music`)** — Scans all accessible device audio (including `Download/YouTube_Audio/` with matching `.jpg` cover art), dark-red vertical gradient UI, `Play all` / `Shuffle`, background playback via `MediaSessionService`, notification/lock-screen controls, and persistent sticky mini-player.
 - **Hidden Media** — Hide/unhide any video or audio file without deleting, moving, renaming, or modifying original files; persisted across restarts and rescans.
