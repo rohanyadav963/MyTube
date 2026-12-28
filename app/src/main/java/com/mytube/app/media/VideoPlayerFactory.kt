@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -20,8 +21,8 @@ import com.mytube.app.online.OkHttpDownloader
 import com.mytube.app.util.FormatUtils
 
 /**
- * Factory helper for creating properly configured ExoPlayer instances supporting both
- * local offline files and smooth ad-free online streaming (MergingMediaSource + fallback + buffering).
+ * Factory helper for shared HTTP DataSource, fast-start LoadControl, and stream preparation
+ * (supporting both local offline files and online MergingMediaSource + progressive fallback).
  */
 object VideoPlayerFactory {
 
@@ -40,7 +41,7 @@ object VideoPlayerFactory {
     }
 
     /**
-     * Tuned LoadControl for fast startup and stutter-free playback on 5G / mobile networks.
+     * Tuned LoadControl for ultra-fast start (1s) and smooth mobile playback.
      */
     @OptIn(UnstableApi::class)
     fun createOnlineLoadControl(): DefaultLoadControl {
@@ -48,42 +49,17 @@ object VideoPlayerFactory {
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,
                 /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
 
-    fun create(context: Context): ExoPlayer {
-        val audioAttributes = AudioAttributes.Builder()
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .setUsage(C.USAGE_MEDIA)
-            .build()
-
-        return ExoPlayer.Builder(context.applicationContext)
-            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
-            .setHandleAudioBecomingNoisy(true)
-            .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
-            .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
-            .build()
-    }
+    fun create(context: Context): ExoPlayer = SharedPlayerManager.getPlayer(context)
 
     @OptIn(UnstableApi::class)
-    fun createOnlinePlayer(context: Context): ExoPlayer {
-        val audioAttributes = AudioAttributes.Builder()
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .setUsage(C.USAGE_MEDIA)
-            .build()
-
-        return ExoPlayer.Builder(context.applicationContext)
-            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
-            .setHandleAudioBecomingNoisy(true)
-            .setLoadControl(createOnlineLoadControl())
-            .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
-            .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
-            .build()
-    }
+    fun createOnlinePlayer(context: Context): ExoPlayer = SharedPlayerManager.getPlayer(context)
 
     fun prepareVideo(
         player: ExoPlayer,
@@ -99,18 +75,29 @@ object VideoPlayerFactory {
             0L
         }
 
+        val metadata = MediaMetadata.Builder()
+            .setTitle(video.title)
+            .setArtist(video.folderName)
+            .setDisplayTitle(video.title)
+            .apply {
+                video.thumbnailFile?.takeIf { it.exists() }?.let { setArtworkUri(Uri.fromFile(it)) }
+            }
+            .build()
+
         val mediaItem = MediaItem.Builder()
             .setMediaId(video.id)
             .setUri(Uri.fromFile(video.file))
+            .setMediaMetadata(metadata)
             .build()
 
         player.setMediaItem(mediaItem, startPosition)
         player.prepare()
         player.playWhenReady = true
+        SharedPlayerManager.markLoadedSourceKey("offline:${video.id}")
     }
 
     /**
-     * Streams an extracted online YouTube video directly in Media3 ExoPlayer.
+     * Streams an extracted online YouTube video directly in the shared Media3 ExoPlayer.
      * Uses [MergingMediaSource] for adaptive H.264 video-only + M4A audio-only streams,
      * and supports instant fallback to progressive muxed MP4 if adaptive playback errors.
      */
@@ -125,52 +112,84 @@ object VideoPlayerFactory {
         val httpFactory = createOnlineHttpDataSourceFactory()
         val progressiveFactory = ProgressiveMediaSource.Factory(httpFactory)
 
+        val metadata = MediaMetadata.Builder()
+            .setTitle(streamData.title)
+            .setArtist(streamData.channelName)
+            .setDisplayTitle(streamData.title)
+            .apply {
+                streamData.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { setArtworkUri(Uri.parse(it)) }
+            }
+            .build()
+
         val audioStream = streamData.audioStream
         val videoSource = if (forceProgressiveFallback) null else selectedQuality
+        val sourceKey: String
 
         when {
             forceProgressiveFallback && streamData.muxedStreamUrl != null -> {
-                val progressive = progressiveFactory.createMediaSource(
-                    MediaItem.fromUri(streamData.muxedStreamUrl)
-                )
-                player.setMediaSource(progressive, startPositionMs.coerceAtLeast(0L))
+                val item = MediaItem.Builder()
+                    .setMediaId(streamData.videoUrl)
+                    .setUri(streamData.muxedStreamUrl)
+                    .setMediaMetadata(metadata)
+                    .build()
+                player.setMediaSource(progressiveFactory.createMediaSource(item), startPositionMs.coerceAtLeast(0L))
+                sourceKey = "online:${streamData.videoUrl}:muxed"
             }
 
             videoSource != null && videoSource.isVideoOnly && audioStream != null -> {
-                val videoMediaSource = progressiveFactory.createMediaSource(
-                    MediaItem.fromUri(videoSource.url)
+                val videoItem = MediaItem.Builder()
+                    .setMediaId(streamData.videoUrl)
+                    .setUri(videoSource.url)
+                    .setMediaMetadata(metadata)
+                    .build()
+                val audioItem = MediaItem.Builder()
+                    .setMediaId("${streamData.videoUrl}:audio")
+                    .setUri(audioStream.url)
+                    .build()
+                val merged = MergingMediaSource(
+                    progressiveFactory.createMediaSource(videoItem),
+                    progressiveFactory.createMediaSource(audioItem)
                 )
-                val audioMediaSource = progressiveFactory.createMediaSource(
-                    MediaItem.fromUri(audioStream.url)
-                )
-                val merged = MergingMediaSource(videoMediaSource, audioMediaSource)
                 player.setMediaSource(merged, startPositionMs.coerceAtLeast(0L))
+                sourceKey = "online:${streamData.videoUrl}:${videoSource.url}"
             }
 
             videoSource != null && !videoSource.isVideoOnly -> {
-                val progressive = progressiveFactory.createMediaSource(
-                    MediaItem.fromUri(videoSource.url)
-                )
-                player.setMediaSource(progressive, startPositionMs.coerceAtLeast(0L))
+                val item = MediaItem.Builder()
+                    .setMediaId(streamData.videoUrl)
+                    .setUri(videoSource.url)
+                    .setMediaMetadata(metadata)
+                    .build()
+                player.setMediaSource(progressiveFactory.createMediaSource(item), startPositionMs.coerceAtLeast(0L))
+                sourceKey = "online:${streamData.videoUrl}:${videoSource.url}"
             }
 
             streamData.muxedStreamUrl != null -> {
-                val progressive = progressiveFactory.createMediaSource(
-                    MediaItem.fromUri(streamData.muxedStreamUrl)
-                )
-                player.setMediaSource(progressive, startPositionMs.coerceAtLeast(0L))
+                val item = MediaItem.Builder()
+                    .setMediaId(streamData.videoUrl)
+                    .setUri(streamData.muxedStreamUrl)
+                    .setMediaMetadata(metadata)
+                    .build()
+                player.setMediaSource(progressiveFactory.createMediaSource(item), startPositionMs.coerceAtLeast(0L))
+                sourceKey = "online:${streamData.videoUrl}:muxed"
             }
 
             audioStream != null -> {
-                val audioOnly = progressiveFactory.createMediaSource(
-                    MediaItem.fromUri(audioStream.url)
-                )
-                player.setMediaSource(audioOnly, startPositionMs.coerceAtLeast(0L))
+                val item = MediaItem.Builder()
+                    .setMediaId(streamData.videoUrl)
+                    .setUri(audioStream.url)
+                    .setMediaMetadata(metadata)
+                    .build()
+                player.setMediaSource(progressiveFactory.createMediaSource(item), startPositionMs.coerceAtLeast(0L))
+                sourceKey = "online:${streamData.videoUrl}:audio"
             }
+
+            else -> return
         }
 
         player.prepare()
         player.playWhenReady = true
+        SharedPlayerManager.markLoadedSourceKey(sourceKey)
     }
 
     fun clampSpeed(speed: Float): Float = FormatUtils.sanitizePlaybackSpeed(speed, MIN_SPEED, MAX_SPEED)
