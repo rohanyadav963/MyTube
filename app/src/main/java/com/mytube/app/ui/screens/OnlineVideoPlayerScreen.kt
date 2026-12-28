@@ -116,6 +116,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -175,7 +176,7 @@ fun OnlineVideoPlayerScreen(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     var isFullscreen by remember { mutableStateOf(isLandscape) }
 
-    val exoPlayer = remember(context) { VideoPlayerFactory.create(context) }
+    val exoPlayer = remember(context) { VideoPlayerFactory.createOnlinePlayer(context) }
 
     var selectedQuality by remember(streamData.videoUrl) {
         mutableStateOf(
@@ -183,6 +184,9 @@ fun OnlineVideoPlayerScreen(
                 ?: streamData.availableVideoQualities.firstOrNull()
         )
     }
+    var usingProgressiveFallback by remember(streamData.videoUrl) { mutableStateOf(false) }
+    var retryNonce by remember { mutableIntStateOf(0) }
+    val latestStreamData by rememberUpdatedState(streamData)
 
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -246,8 +250,8 @@ fun OnlineVideoPlayerScreen(
 
     var lastLoadedVideoUrl by remember { mutableStateOf<String?>(null) }
 
-    // Prepare stream with MergingMediaSource for adaptive 1080p+
-    LaunchedEffect(streamData.videoUrl, selectedQuality?.url) {
+    // Prepare stream with MergingMediaSource for adaptive streams (and instant progressive fallback)
+    LaunchedEffect(streamData.videoUrl, selectedQuality?.url, usingProgressiveFallback, retryNonce) {
         restoreFromTempHold()
         playbackError = null
         isBuffering = true
@@ -265,6 +269,7 @@ fun OnlineVideoPlayerScreen(
             player = exoPlayer,
             streamData = streamData,
             selectedQuality = selectedQuality,
+            forceProgressiveFallback = usingProgressiveFallback,
             startPositionMs = startPos
         )
         exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
@@ -289,8 +294,24 @@ fun OnlineVideoPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val activeStream = latestStreamData
+                // Instant automatic fallback from MergingMediaSource to progressive muxed MP4
+                if (!usingProgressiveFallback && activeStream.muxedStreamUrl != null) {
+                    usingProgressiveFallback = true
+                    isBuffering = true
+                    playbackError = null
+                    return
+                }
                 isBuffering = false
-                playbackError = error.localizedMessage ?: "Stream playback error. Try another quality."
+                val cause = error.cause
+                playbackError = when (cause) {
+                    is HttpDataSource.InvalidResponseCodeException ->
+                        "Stream blocked (HTTP ${cause.responseCode}). Try refreshing or another quality."
+                    is HttpDataSource.HttpDataSourceException ->
+                        "Network error loading stream. Check connection and retry."
+                    else ->
+                        error.localizedMessage ?: "Stream playback error. Try another quality."
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -510,14 +531,15 @@ fun OnlineVideoPlayerScreen(
                         onClick = {
                             playbackError = null
                             isBuffering = true
-                            val fallback = streamData.muxedStreamUrl?.let {
-                                OnlineStreamSource(it, 360, "360p", "video/mp4", isVideoOnly = false)
+                            if (!usingProgressiveFallback && streamData.muxedStreamUrl != null) {
+                                usingProgressiveFallback = true
+                            } else {
+                                retryNonce++
                             }
-                            selectedQuality = fallback ?: selectedQuality
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed)
                     ) {
-                        Text("Retry (Fallback)")
+                        Text(if (!usingProgressiveFallback && streamData.muxedStreamUrl != null) "Try 360p Fallback" else "Retry")
                     }
                 }
             }
@@ -852,7 +874,9 @@ fun OnlineVideoPlayerScreen(
                     val selected = selectedQuality?.url == q.url
                     Row(
                         modifier = Modifier.fillMaxWidth().clickable {
+                            usingProgressiveFallback = false
                             selectedQuality = q
+                            retryNonce++
                             showQualitySheet = false
                         }.padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,

@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -19,10 +20,40 @@ import com.mytube.app.online.OkHttpDownloader
 import com.mytube.app.util.FormatUtils
 
 /**
- * Factory helper for creating a properly configured ExoPlayer instance supporting both
- * local offline files and ad-free online streams (including 1080p+ MergingMediaSource).
+ * Factory helper for creating properly configured ExoPlayer instances supporting both
+ * local offline files and smooth ad-free online streaming (MergingMediaSource + fallback + buffering).
  */
 object VideoPlayerFactory {
+
+    /**
+     * Shared HTTP DataSource factory matching [OkHttpDownloader]'s Chrome User-Agent,
+     * headers, cross-protocol redirects, and 15s timeouts to prevent HTTP 403 errors.
+     */
+    @OptIn(UnstableApi::class)
+    fun createOnlineHttpDataSourceFactory(): DefaultHttpDataSource.Factory {
+        return DefaultHttpDataSource.Factory()
+            .setUserAgent(OkHttpDownloader.USER_AGENT)
+            .setDefaultRequestProperties(OkHttpDownloader.DEFAULT_HTTP_HEADERS)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(OkHttpDownloader.CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(OkHttpDownloader.READ_TIMEOUT_MS)
+    }
+
+    /**
+     * Tuned LoadControl for fast startup and stutter-free playback on 5G / mobile networks.
+     */
+    @OptIn(UnstableApi::class)
+    fun createOnlineLoadControl(): DefaultLoadControl {
+        return DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+    }
 
     fun create(context: Context): ExoPlayer {
         val audioAttributes = AudioAttributes.Builder()
@@ -33,6 +64,22 @@ object VideoPlayerFactory {
         return ExoPlayer.Builder(context.applicationContext)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
+            .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
+            .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
+            .build()
+    }
+
+    @OptIn(UnstableApi::class)
+    fun createOnlinePlayer(context: Context): ExoPlayer {
+        val audioAttributes = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+
+        return ExoPlayer.Builder(context.applicationContext)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .setLoadControl(createOnlineLoadControl())
             .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
             .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
             .build()
@@ -64,27 +111,31 @@ object VideoPlayerFactory {
 
     /**
      * Streams an extracted online YouTube video directly in Media3 ExoPlayer.
-     * Uses [MergingMediaSource] when playing adaptive 1080p+ video-only + audio-only streams.
+     * Uses [MergingMediaSource] for adaptive H.264 video-only + M4A audio-only streams,
+     * and supports instant fallback to progressive muxed MP4 if adaptive playback errors.
      */
     @OptIn(UnstableApi::class)
     fun prepareOnlineStream(
         player: ExoPlayer,
         streamData: OnlineStreamData,
         selectedQuality: OnlineStreamSource? = streamData.adaptiveVideoStream,
+        forceProgressiveFallback: Boolean = false,
         startPositionMs: Long = 0L
     ) {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(OkHttpDownloader.USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(20_000)
-            .setReadTimeoutMs(30_000)
-
+        val httpFactory = createOnlineHttpDataSourceFactory()
         val progressiveFactory = ProgressiveMediaSource.Factory(httpFactory)
 
         val audioStream = streamData.audioStream
-        val videoSource = selectedQuality
+        val videoSource = if (forceProgressiveFallback) null else selectedQuality
 
         when {
+            forceProgressiveFallback && streamData.muxedStreamUrl != null -> {
+                val progressive = progressiveFactory.createMediaSource(
+                    MediaItem.fromUri(streamData.muxedStreamUrl)
+                )
+                player.setMediaSource(progressive, startPositionMs.coerceAtLeast(0L))
+            }
+
             videoSource != null && videoSource.isVideoOnly && audioStream != null -> {
                 val videoMediaSource = progressiveFactory.createMediaSource(
                     MediaItem.fromUri(videoSource.url)

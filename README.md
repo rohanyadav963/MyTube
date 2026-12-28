@@ -4,12 +4,12 @@ Modern offline native Android media player built with **Kotlin**, **Jetpack Comp
 
 ## Direct Downloads
 
-- **Android APK v2.0.0 (`4.4 MB`):** [Download mytube.apk](https://github.com/rohanyadav963/MyTube/raw/main/mytube.apk)
+- **Android APK v2.0.1 (`4.4 MB`):** [Download mytube.apk](https://github.com/rohanyadav963/MyTube/raw/main/mytube.apk)
 - **Full Source Code ZIP:** [Download main.zip](https://github.com/rohanyadav963/MyTube/archive/refs/heads/main.zip)
 
 ## Features
 
-- **Online / Watch (100% Ad-Free)** — Dedicated `Online` tab powered by `NewPipeExtractor v0.26.5` + `OkHttp`:
+- **Online / Watch (100% Ad-Free)** — Dedicated `Online` tab powered by `NewPipeExtractor v0.27.1` + `OkHttp`:
   - **Trending (India `IN`)** feed in native 16:9 YouTube cards.
   - **Subscriptions** stored locally in **Room** (`SubscribedChannelEntity`) without Google login.
   - **Search** with real-time autocomplete suggestions (`getSuggestionExtractor`).

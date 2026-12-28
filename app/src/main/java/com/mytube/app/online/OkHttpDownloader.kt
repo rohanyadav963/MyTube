@@ -11,6 +11,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Singleton OkHttp-backed implementation of NewPipeExtractor's [Downloader].
+ * Uses the exact same browser User-Agent and timeout configuration shared with
+ * ExoPlayer's DefaultHttpDataSource.Factory to prevent HTTP 403 mismatches.
  */
 class OkHttpDownloader private constructor(
     val okHttpClient: OkHttpClient
@@ -33,8 +35,11 @@ class OkHttpDownloader private constructor(
             .url(url)
             .method(httpMethod, requestBody)
             .header("User-Agent", USER_AGENT)
+            .header("Accept-Language", ACCEPT_LANGUAGE)
 
         headers.forEach { (headerName, headerValues) ->
+            // Keep our unified browser User-Agent consistent across extraction & playback
+            if (headerName.equals("User-Agent", ignoreCase = true)) return@forEach
             if (headerValues.size > 1) {
                 okRequestBuilder.removeHeader(headerName)
                 headerValues.forEach { value ->
@@ -63,7 +68,21 @@ class OkHttpDownloader private constructor(
 
     companion object {
         const val USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        const val ACCEPT_LANGUAGE = "en-IN,en;q=0.9"
+        const val CONNECT_TIMEOUT_MS = 15_000
+        const val READ_TIMEOUT_MS = 15_000
+
+        /**
+         * Shared HTTP headers applied to both OkHttpDownloader and ExoPlayer's
+         * DefaultHttpDataSource.Factory so stream CDN tokens match extraction headers.
+         */
+        val DEFAULT_HTTP_HEADERS: Map<String, String> = mapOf(
+            "User-Agent" to USER_AGENT,
+            "Accept-Language" to ACCEPT_LANGUAGE,
+            "Origin" to "https://www.youtube.com",
+            "Referer" to "https://www.youtube.com/"
+        )
 
         @Volatile
         private var instance: OkHttpDownloader? = null
@@ -72,9 +91,9 @@ class OkHttpDownloader private constructor(
             return instance ?: synchronized(this) {
                 instance ?: OkHttpDownloader(
                     OkHttpClient.Builder()
-                        .connectTimeout(20, TimeUnit.SECONDS)
-                        .readTimeout(30, TimeUnit.SECONDS)
-                        .writeTimeout(20, TimeUnit.SECONDS)
+                        .connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+                        .readTimeout(READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+                        .writeTimeout(READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
                         .followRedirects(true)
                         .followSslRedirects(true)
                         .build()

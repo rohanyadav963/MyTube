@@ -15,6 +15,8 @@ import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
@@ -87,27 +89,32 @@ class OnlineMediaRepository {
         ensureInitialized()
         val info = StreamInfo.getInfo(ServiceList.YouTube, videoUrl)
 
+        // Progressive muxed streams (built-in audio, e.g., 360p/720p MP4) — ideal instant fallback
         val progressiveStreams = info.videoStreams
-            .filter { !it.isVideoOnly && it.isUrl && it.content.isNotBlank() }
-            .sortedWith(
-                compareByDescending<VideoStream> { it.height }
-                    .thenByDescending { it.format == MediaFormat.MPEG_4 }
-            )
-
-        val adaptiveVideoOnly = info.videoOnlyStreams
-            .filter { it.isUrl && it.content.isNotBlank() }
+            .filter { !it.isVideoOnly() && it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.content.isNotBlank() }
             .sortedWith(
                 compareByDescending<VideoStream> { it.format == MediaFormat.MPEG_4 }
+                    .thenByDescending { videoCodecPriority(it.codec) }
+                    .thenByDescending { it.height }
+            )
+
+        // Adaptive video-only streams: prefer H.264/AVC in MPEG_4 over VP9/AV1 for maximum Android HW compatibility
+        val adaptiveVideoOnly = info.videoOnlyStreams
+            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.content.isNotBlank() }
+            .sortedWith(
+                compareByDescending<VideoStream> { videoCodecPriority(it.codec) }
+                    .thenByDescending { it.format == MediaFormat.MPEG_4 }
                     .thenByDescending { it.height }
                     .thenByDescending { it.bitrate }
             )
 
+        // Audio-only streams: prefer original track + M4A/AAC + highest bitrate for MergingMediaSource
         val audioOnlyStreams = info.audioStreams
-            .filter { it.isUrl && it.content.isNotBlank() }
+            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.content.isNotBlank() }
             .sortedWith(
-                compareByDescending<AudioStream> {
-                    it.format == MediaFormat.M4A || it.format == MediaFormat.MP3
-                }
+                compareByDescending<AudioStream> { audioTrackPriority(it.audioTrackType) }
+                    .thenByDescending { it.format == MediaFormat.M4A }
+                    .thenByDescending { audioCodecPriority(it.codec) }
                     .thenByDescending { it.averageBitrate }
             )
 
@@ -122,63 +129,65 @@ class OnlineMediaRepository {
             )
         }
 
-        // Build clean selectable quality list (prefer adaptive MP4 1080p/720p/480p/360p for MergingMediaSource)
-        val mergedQualitySources = mutableListOf<OnlineStreamSource>()
-        val seenHeights = mutableSetOf<Int>()
+        // Build deduplicated selectable quality list picking the MOST compatible codec per resolution
+        val qualityByHeight = linkedMapOf<Int, OnlineStreamSource>()
 
         if (bestAudio != null) {
-            for (v in adaptiveVideoOnly) {
-                val h = v.height
-                if (h > 0 && h !in seenHeights && h <= 1440) {
-                    seenHeights.add(h)
-                    mergedQualitySources.add(
-                        OnlineStreamSource(
-                            url = v.content,
-                            height = h,
-                            qualityLabel = "${h}p",
-                            mimeType = v.format?.mimeType ?: "video/mp4",
-                            isVideoOnly = true,
-                            bitrateBps = v.bitrate
-                        )
-                    )
-                }
-            }
-        }
+            val groupedByHeight = adaptiveVideoOnly
+                .filter { it.height in 144..1440 }
+                .groupBy { it.height }
 
-        // Include progressive fallbacks for any missing resolutions (or when no separate audio exists)
-        for (p in progressiveStreams) {
-            val h = p.height
-            if (h > 0 && h !in seenHeights) {
-                seenHeights.add(h)
-                mergedQualitySources.add(
-                    OnlineStreamSource(
-                        url = p.content,
-                        height = h,
-                        qualityLabel = "${h}p",
-                        mimeType = p.format?.mimeType ?: "video/mp4",
-                        isVideoOnly = false,
-                        bitrateBps = p.bitrate
-                    )
+            for ((height, candidates) in groupedByHeight) {
+                // Explicitly select H.264/AVC MPEG_4 over VP9/AV1 for this exact resolution
+                val bestCandidate = candidates.sortedWith(
+                    compareByDescending<VideoStream> { videoCodecPriority(it.codec) }
+                        .thenByDescending { it.format == MediaFormat.MPEG_4 }
+                        .thenByDescending { it.fps in 24..30 }
+                        .thenByDescending { it.bitrate }
+                ).first()
+
+                qualityByHeight[height] = OnlineStreamSource(
+                    url = bestCandidate.content,
+                    height = height,
+                    qualityLabel = "${height}p",
+                    mimeType = bestCandidate.format?.mimeType ?: "video/mp4",
+                    isVideoOnly = true,
+                    bitrateBps = bestCandidate.bitrate
                 )
             }
         }
 
-        val sortedQualities = mergedQualitySources.sortedByDescending { it.height }
-        val preferredAdaptiveVideo = sortedQualities
-            .firstOrNull { it.isVideoOnly && it.height == 1080 }
-            ?: sortedQualities.firstOrNull { it.isVideoOnly && it.height in 720..1080 }
-            ?: sortedQualities.firstOrNull { it.isVideoOnly }
+        // Fill any missing resolutions with progressive muxed streams (guaranteed video+audio)
+        for (p in progressiveStreams) {
+            val h = p.height
+            if (h > 0 && h !in qualityByHeight) {
+                qualityByHeight[h] = OnlineStreamSource(
+                    url = p.content,
+                    height = h,
+                    qualityLabel = "${h}p",
+                    mimeType = p.format?.mimeType ?: "video/mp4",
+                    isVideoOnly = false,
+                    bitrateBps = p.bitrate
+                )
+            }
+        }
+
+        val sortedQualities = qualityByHeight.values.sortedByDescending { it.height }
+
+        // Default to 720p H.264/AVC (fast & reliable) or 1080p if available; fallback to highest progressive
+        val preferredStream = sortedQualities.firstOrNull { it.isVideoOnly && it.height == 720 }
+            ?: sortedQualities.firstOrNull { it.isVideoOnly && it.height == 1080 }
+            ?: sortedQualities.firstOrNull { it.isVideoOnly && it.height in 480..1080 }
+            ?: sortedQualities.firstOrNull { !it.isVideoOnly }
+            ?: sortedQualities.firstOrNull()
 
         val bestMuxedUrl = progressiveStreams.firstOrNull()?.content
-        if (preferredAdaptiveVideo == null && bestMuxedUrl == null && bestAudio == null) {
+        if (preferredStream == null && bestMuxedUrl == null && bestAudio == null) {
             throw IllegalStateException("No playable stream URLs were found for this video.")
         }
 
-        val selectedLabel = when {
-            preferredAdaptiveVideo != null && bestAudio != null -> preferredAdaptiveVideo.qualityLabel
-            progressiveStreams.isNotEmpty() -> "${progressiveStreams.first().height}p"
-            else -> "Audio"
-        }
+        val selectedLabel = preferredStream?.qualityLabel
+            ?: if (progressiveStreams.isNotEmpty()) "${progressiveStreams.first().height}p" else "Audio"
 
         val related = mapStreamItems(info.relatedItems).take(16)
         val durationMs = (info.duration.coerceAtLeast(0L)) * 1000L
@@ -196,11 +205,43 @@ class OnlineMediaRepository {
             uploadDateText = info.textualUploadDate ?: "",
             selectedQualityLabel = selectedLabel,
             muxedStreamUrl = bestMuxedUrl,
-            adaptiveVideoStream = preferredAdaptiveVideo,
+            adaptiveVideoStream = preferredStream,
             audioStream = bestAudio,
             availableVideoQualities = sortedQualities,
             relatedVideos = related
         )
+    }
+
+    /**
+     * Prioritizes H.264/AVC (universally hardware-decoded on Android) above VP9 and AV1.
+     */
+    private fun videoCodecPriority(codec: String?): Int {
+        val c = codec?.lowercase(Locale.US) ?: return 1
+        return when {
+            c.startsWith("avc") || c.contains("h264") -> 4
+            c.startsWith("mp4v") -> 3
+            c.startsWith("vp9") || c.startsWith("vp09") -> 2
+            c.startsWith("av01") || c.contains("av1") -> 0
+            else -> 1
+        }
+    }
+
+    private fun audioCodecPriority(codec: String?): Int {
+        val c = codec?.lowercase(Locale.US) ?: return 1
+        return when {
+            c.startsWith("mp4a") || c.contains("aac") -> 3
+            c.contains("opus") -> 1
+            else -> 2
+        }
+    }
+
+    private fun audioTrackPriority(trackType: AudioTrackType?): Int {
+        return when (trackType) {
+            AudioTrackType.ORIGINAL -> 3
+            null -> 2
+            AudioTrackType.DUBBED -> 1
+            else -> 0
+        }
     }
 
     private fun mapStreamItems(items: List<InfoItem>): List<OnlineVideoItem> {
