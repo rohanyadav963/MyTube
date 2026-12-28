@@ -4,12 +4,22 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.mytube.app.online.OnlineMediaRepository
 
 class MyTubeApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
         createPlaybackNotificationChannel()
+        initNewPipeExtractor()
+    }
+
+    private fun initNewPipeExtractor() {
+        try {
+            OnlineMediaRepository.ensureInitialized()
+        } catch (_: Exception) {
+            // Safe fallback: repository retries initialization lazily on first online request
+        }
     }
 
     private fun createPlaybackNotificationChannel() {
