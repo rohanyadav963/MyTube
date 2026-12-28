@@ -2,17 +2,25 @@ package com.mytube.app.media
 
 import android.content.Context
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import com.mytube.app.data.model.OnlineStreamData
+import com.mytube.app.data.model.OnlineStreamSource
 import com.mytube.app.data.model.VideoItem
 import com.mytube.app.data.preferences.PlaybackProgressStore
+import com.mytube.app.online.OkHttpDownloader
 import com.mytube.app.util.FormatUtils
 
 /**
- * Factory helper for creating a properly configured video ExoPlayer instance
- * with audio focus handling, becoming-noisy pause, resume support, and safe speed bounds.
+ * Factory helper for creating a properly configured ExoPlayer instance supporting both
+ * local offline files and ad-free online streams (including 1080p+ MergingMediaSource).
  */
 object VideoPlayerFactory {
 
@@ -50,6 +58,66 @@ object VideoPlayerFactory {
             .build()
 
         player.setMediaItem(mediaItem, startPosition)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    /**
+     * Streams an extracted online YouTube video directly in Media3 ExoPlayer.
+     * Uses [MergingMediaSource] when playing adaptive 1080p+ video-only + audio-only streams.
+     */
+    @OptIn(UnstableApi::class)
+    fun prepareOnlineStream(
+        player: ExoPlayer,
+        streamData: OnlineStreamData,
+        selectedQuality: OnlineStreamSource? = streamData.adaptiveVideoStream,
+        startPositionMs: Long = 0L
+    ) {
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(OkHttpDownloader.USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(30_000)
+
+        val progressiveFactory = ProgressiveMediaSource.Factory(httpFactory)
+
+        val audioStream = streamData.audioStream
+        val videoSource = selectedQuality
+
+        when {
+            videoSource != null && videoSource.isVideoOnly && audioStream != null -> {
+                val videoMediaSource = progressiveFactory.createMediaSource(
+                    MediaItem.fromUri(videoSource.url)
+                )
+                val audioMediaSource = progressiveFactory.createMediaSource(
+                    MediaItem.fromUri(audioStream.url)
+                )
+                val merged = MergingMediaSource(videoMediaSource, audioMediaSource)
+                player.setMediaSource(merged, startPositionMs.coerceAtLeast(0L))
+            }
+
+            videoSource != null && !videoSource.isVideoOnly -> {
+                val progressive = progressiveFactory.createMediaSource(
+                    MediaItem.fromUri(videoSource.url)
+                )
+                player.setMediaSource(progressive, startPositionMs.coerceAtLeast(0L))
+            }
+
+            streamData.muxedStreamUrl != null -> {
+                val progressive = progressiveFactory.createMediaSource(
+                    MediaItem.fromUri(streamData.muxedStreamUrl)
+                )
+                player.setMediaSource(progressive, startPositionMs.coerceAtLeast(0L))
+            }
+
+            audioStream != null -> {
+                val audioOnly = progressiveFactory.createMediaSource(
+                    MediaItem.fromUri(audioStream.url)
+                )
+                player.setMediaSource(audioOnly, startPositionMs.coerceAtLeast(0L))
+            }
+        }
+
         player.prepare()
         player.playWhenReady = true
     }

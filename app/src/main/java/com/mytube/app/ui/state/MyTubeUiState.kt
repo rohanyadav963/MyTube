@@ -4,11 +4,13 @@ import androidx.compose.runtime.Immutable
 import com.mytube.app.data.model.AudioItem
 import com.mytube.app.data.model.CompressionUiState
 import com.mytube.app.data.model.MediaType
+import com.mytube.app.data.model.OnlineUiState
 import com.mytube.app.data.model.Playlist
 import com.mytube.app.data.model.PlaylistMediaRef
 import com.mytube.app.data.model.VideoItem
 
 enum class MainTab {
+    ONLINE,
     SYSTEM_VIDEOS,
     SYSTEM_AUDIO,
     HIDDEN_MEDIA,
@@ -86,6 +88,7 @@ data class MyTubeUiState(
     val compressedFolderPath: String = "/storage/emulated/0/Download/MyTube_Compressed",
     val activeVideo: VideoItem? = null,
     val videoUpNextQueue: List<VideoItem> = emptyList(),
+    val onlineState: OnlineUiState = OnlineUiState(),
     val isNowPlayingExpanded: Boolean = false,
     val isInPipMode: Boolean = false,
     val pendingDeleteItem: PendingDeleteItem? = null,
@@ -179,15 +182,4 @@ data class MyTubeUiState(
 
     fun playlistsContaining(mediaPath: String): Set<String> =
         playlists.filter { pl -> pl.items.any { it.mediaPath == mediaPath } }.map { it.id }.toSet()
-
-    fun resolvePlaylistCount(playlist: Playlist): Int = playlist.items.size
-
-    fun countAvailableInPlaylist(playlist: Playlist): Int {
-        return playlist.items.count { ref ->
-            when (ref.mediaType) {
-                MediaType.VIDEO -> findVideoByPath(ref.mediaPath) != null
-                MediaType.AUDIO -> findAudioByPath(ref.mediaPath) != null
-            }
-        }
-    }
 }

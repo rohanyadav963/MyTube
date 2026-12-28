@@ -87,6 +87,7 @@ fun AppTopBar(
                 ExpandedSearchBar(
                     query = searchQuery,
                     placeholder = when (selectedTab) {
+                        MainTab.ONLINE -> "Search YouTube..."
                         MainTab.SYSTEM_VIDEOS -> "Search videos by name or folder..."
                         MainTab.SYSTEM_AUDIO -> "Search music, artist, folder..."
                         MainTab.HIDDEN_MEDIA -> "Search hidden media..."
@@ -116,6 +117,7 @@ private fun StandardTopBarContent(
 ) {
     val isMusic = selectedTab == MainTab.SYSTEM_AUDIO
     val title = when (selectedTab) {
+        MainTab.ONLINE -> "MyTube Online"
         MainTab.SYSTEM_VIDEOS -> "MyTube"
         MainTab.SYSTEM_AUDIO -> "MyTube Music"
         MainTab.HIDDEN_MEDIA -> "Hidden Media"
@@ -161,12 +163,12 @@ private fun StandardTopBarContent(
             IconButton(onClick = onRefreshClick, enabled = !isRefreshing) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Scan device media",
+                    contentDescription = if (selectedTab == MainTab.ONLINE) "Refresh online feed" else "Scan device media",
                     tint = YouTubeTextPrimary,
                     modifier = Modifier.rotate(rotation)
                 )
             }
-            if (selectedTab != MainTab.MY_PLAYLISTS) {
+            if (selectedTab != MainTab.MY_PLAYLISTS && selectedTab != MainTab.ONLINE) {
                 IconButton(onClick = onSearchClick) {
                     Icon(
                         imageVector = Icons.Rounded.Search,

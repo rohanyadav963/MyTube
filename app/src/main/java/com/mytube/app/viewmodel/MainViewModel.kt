@@ -4,12 +4,19 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mytube.app.data.local.MyTubeDatabase
+import com.mytube.app.data.local.SubscribedChannelEntity
 import com.mytube.app.data.model.AudioItem
 import com.mytube.app.data.model.CompressionQuality
 import com.mytube.app.data.model.CompressionResult
 import com.mytube.app.data.model.CompressionTarget
 import com.mytube.app.data.model.CompressionUiState
+import com.mytube.app.data.model.DownloadFormat
 import com.mytube.app.data.model.MediaType
+import com.mytube.app.data.model.OnlineDownloadProgress
+import com.mytube.app.data.model.OnlineStreamData
+import com.mytube.app.data.model.OnlineSubTab
+import com.mytube.app.data.model.OnlineVideoItem
 import com.mytube.app.data.model.Playlist
 import com.mytube.app.data.model.PlaylistMediaRef
 import com.mytube.app.data.model.VideoItem
@@ -19,6 +26,8 @@ import com.mytube.app.data.preferences.PlaylistStore
 import com.mytube.app.data.repository.LocalMediaRepository
 import com.mytube.app.media.AudioPlayerController
 import com.mytube.app.media.MediaCompressor
+import com.mytube.app.online.OnlineDownloadManager
+import com.mytube.app.online.OnlineMediaRepository
 import com.mytube.app.ui.state.HiddenFilter
 import com.mytube.app.ui.state.MainTab
 import com.mytube.app.ui.state.MyTubeUiState
@@ -28,6 +37,10 @@ import com.mytube.app.util.FormatUtils
 import com.mytube.app.util.PermissionUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,10 +54,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val hiddenMediaStore = HiddenMediaStore(application)
     private val playlistStore = PlaylistStore(application)
     private val repository = LocalMediaRepository(application, progressStore, hiddenMediaStore)
+    private val database = MyTubeDatabase.getInstance(application)
+    private val subscriptionDao = database.subscribedChannelDao()
+    private val onlineRepository = OnlineMediaRepository()
+    private val onlineDownloadManager = OnlineDownloadManager(application)
     private val compressor = MediaCompressor(application)
     val audioController = AudioPlayerController(application)
 
     private var compressionJob: Job? = null
+    private var suggestionJob: Job? = null
+    private var onlineSearchJob: Job? = null
+    private var extractStreamJob: Job? = null
+    private var onlineDownloadJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         MyTubeUiState(
@@ -62,6 +83,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audioController.playbackState.collect { playbackState ->
                 _uiState.update { state ->
                     state.copy(audioPlayback = playbackState)
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            subscriptionDao.observeAll().collect { channels ->
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(subscribedChannels = channels)
+                    )
                 }
             }
         }
@@ -128,6 +159,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedTab = tab,
                 selectedPlaylistId = if (tab == MainTab.MY_PLAYLISTS) state.selectedPlaylistId else null
             )
+        }
+        if (tab == MainTab.ONLINE) {
+            val online = _uiState.value.onlineState
+            if (online.selectedSubTab == OnlineSubTab.TRENDING && online.trendingVideos.isEmpty() && !online.isLoadingTrending) {
+                loadOnlineTrending()
+            } else if (online.selectedSubTab == OnlineSubTab.SUBSCRIPTIONS && online.subscriptionVideos.isEmpty() && !online.isLoadingSubscriptions) {
+                loadSubscriptionFeed()
+            }
         }
     }
 
@@ -686,6 +725,386 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---------- Online / Watch Section (NewPipeExtractor) ----------
+
+    fun selectOnlineSubTab(subTab: OnlineSubTab) {
+        _uiState.update { state ->
+            state.copy(onlineState = state.onlineState.copy(selectedSubTab = subTab))
+        }
+        val online = _uiState.value.onlineState
+        when (subTab) {
+            OnlineSubTab.TRENDING -> if (online.trendingVideos.isEmpty() && !online.isLoadingTrending) {
+                loadOnlineTrending()
+            }
+            OnlineSubTab.SUBSCRIPTIONS -> if (online.subscribedChannels.isNotEmpty() && online.subscriptionVideos.isEmpty() && !online.isLoadingSubscriptions) {
+                loadSubscriptionFeed()
+            }
+            OnlineSubTab.SEARCH -> Unit
+        }
+    }
+
+    fun loadOnlineTrending() {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(onlineState = state.onlineState.copy(isLoadingTrending = true, trendingError = null))
+            }
+            try {
+                val items = onlineRepository.fetchTrending()
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            trendingVideos = items,
+                            isLoadingTrending = false,
+                            trendingError = null
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            isLoadingTrending = false,
+                            trendingError = e.localizedMessage ?: "Failed to load Trending videos. Check internet connection."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadSubscriptionFeed() {
+        viewModelScope.launch {
+            val channels = subscriptionDao.getAll()
+            if (channels.isEmpty()) {
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            subscriptionVideos = emptyList(),
+                            isLoadingSubscriptions = false,
+                            subscriptionsError = null
+                        )
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(onlineState = state.onlineState.copy(isLoadingSubscriptions = true, subscriptionsError = null))
+            }
+            try {
+                val aggregated = coroutineScope {
+                    channels.map { channel ->
+                        async {
+                            try {
+                                onlineRepository.fetchChannelLatestVideos(channel.channelUrl, limit = 6)
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                        }
+                    }.awaitAll().flatten().distinctBy { it.url }
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            subscriptionVideos = aggregated,
+                            isLoadingSubscriptions = false,
+                            subscriptionsError = if (aggregated.isEmpty()) "Could not load uploads from subscribed channels." else null
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            isLoadingSubscriptions = false,
+                            subscriptionsError = e.localizedMessage ?: "Failed to load subscription feed."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleChannelSubscription(streamData: OnlineStreamData) {
+        val channelUrl = streamData.channelUrl ?: return
+        viewModelScope.launch {
+            val exists = subscriptionDao.isSubscribed(channelUrl)
+            if (exists) {
+                subscriptionDao.deleteByUrl(channelUrl)
+                _uiState.update { it.copy(userMessage = "Unsubscribed from ${streamData.channelName}") }
+            } else {
+                subscriptionDao.upsert(
+                    SubscribedChannelEntity(
+                        channelUrl = channelUrl,
+                        name = streamData.channelName,
+                        avatarUrl = streamData.channelAvatarUrl
+                    )
+                )
+                _uiState.update { it.copy(userMessage = "Subscribed to ${streamData.channelName}") }
+            }
+        }
+    }
+
+    fun unsubscribeChannel(channelUrl: String) {
+        viewModelScope.launch {
+            subscriptionDao.deleteByUrl(channelUrl)
+            _uiState.update { it.copy(userMessage = "Unsubscribed") }
+            loadSubscriptionFeed()
+        }
+    }
+
+    fun updateOnlineSearchQuery(query: String) {
+        _uiState.update { state ->
+            state.copy(
+                onlineState = state.onlineState.copy(searchQuery = query).let { online ->
+                    if (query.isBlank()) {
+                        online.copy(searchSuggestions = emptyList(), searchResults = emptyList(), searchError = null)
+                    } else {
+                        online.copy(searchResults = emptyList(), searchError = null)
+                    }
+                }
+            )
+        }
+        suggestionJob?.cancel()
+        if (query.trim().length < 2) return
+        suggestionJob = viewModelScope.launch {
+            delay(250L)
+            val suggestions = onlineRepository.getSearchSuggestions(query)
+            _uiState.update { state ->
+                if (state.onlineState.searchQuery == query) {
+                    state.copy(onlineState = state.onlineState.copy(searchSuggestions = suggestions))
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    fun submitOnlineSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        suggestionJob?.cancel()
+        onlineSearchJob?.cancel()
+        onlineSearchJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    onlineState = state.onlineState.copy(
+                        searchQuery = trimmed,
+                        searchSuggestions = emptyList(),
+                        isSearching = true,
+                        searchError = null
+                    )
+                )
+            }
+            try {
+                val results = onlineRepository.searchYouTube(trimmed)
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            searchResults = results,
+                            isSearching = false,
+                            searchError = if (results.isEmpty()) "No videos found for \"$trimmed\"." else null
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            isSearching = false,
+                            searchError = e.localizedMessage ?: "Search failed. Check internet connection."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun openOnlineVideo(video: OnlineVideoItem) {
+        audioController.pause()
+        extractStreamJob?.cancel()
+        extractStreamJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    activeVideo = null,
+                    isNowPlayingExpanded = false,
+                    onlineState = state.onlineState.copy(
+                        isExtractingStream = true,
+                        extractingVideoTitle = video.title,
+                        streamError = null
+                    )
+                )
+            }
+            try {
+                val streamData = onlineRepository.extractStreamData(video.url)
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            isExtractingStream = false,
+                            extractingVideoTitle = null,
+                            activeOnlineStream = streamData
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            isExtractingStream = false,
+                            extractingVideoTitle = null,
+                            streamError = e.localizedMessage ?: "Failed to extract video stream."
+                        ),
+                        userMessage = e.localizedMessage ?: "Failed to load online video."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissOnlineStreamExtraction() {
+        extractStreamJob?.cancel()
+        extractStreamJob = null
+        _uiState.update { state ->
+            state.copy(
+                onlineState = state.onlineState.copy(
+                    isExtractingStream = false,
+                    extractingVideoTitle = null
+                )
+            )
+        }
+    }
+
+    fun closeOnlinePlayer() {
+        _uiState.update { state ->
+            state.copy(
+                isInPipMode = false,
+                onlineState = state.onlineState.copy(activeOnlineStream = null)
+            )
+        }
+    }
+
+    fun switchOnlineToBackgroundPlay(streamData: OnlineStreamData, positionMs: Long) {
+        val audioUrl = streamData.effectiveBackgroundAudioUrl
+        if (audioUrl.isNullOrBlank()) {
+            _uiState.update { it.copy(userMessage = "No audio stream available for background play.") }
+            return
+        }
+        audioController.playOnlineAudio(
+            streamId = streamData.videoUrl,
+            title = streamData.title,
+            channelName = streamData.channelName,
+            artworkUrl = streamData.thumbnailUrl,
+            audioStreamUrl = audioUrl,
+            durationMs = streamData.durationMs,
+            startPositionMs = positionMs
+        )
+        _uiState.update { state ->
+            state.copy(
+                isInPipMode = false,
+                onlineState = state.onlineState.copy(activeOnlineStream = null),
+                userMessage = "Playing audio in background"
+            )
+        }
+    }
+
+    fun downloadOnlineVideoItem(video: OnlineVideoItem, format: DownloadFormat) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    onlineState = state.onlineState.copy(
+                        activeDownload = OnlineDownloadProgress(
+                            videoUrl = video.url,
+                            title = video.title,
+                            format = format,
+                            progressFraction = 0.02f,
+                            isRunning = true
+                        )
+                    )
+                )
+            }
+            try {
+                val streamData = onlineRepository.extractStreamData(video.url)
+                downloadOnlineStream(streamData, format)
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            activeDownload = OnlineDownloadProgress(
+                                videoUrl = video.url,
+                                title = video.title,
+                                format = format,
+                                isRunning = false,
+                                errorMessage = e.localizedMessage ?: "Failed to prepare download"
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadOnlineStream(streamData: OnlineStreamData, format: DownloadFormat) {
+        onlineDownloadJob?.cancel()
+        onlineDownloadJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    onlineState = state.onlineState.copy(
+                        activeDownload = OnlineDownloadProgress(
+                            videoUrl = streamData.videoUrl,
+                            title = streamData.title,
+                            format = format,
+                            progressFraction = 0.02f,
+                            isRunning = true
+                        )
+                    )
+                )
+            }
+            try {
+                val file = onlineDownloadManager.download(streamData, format) { fraction ->
+                    _uiState.update { state ->
+                        state.copy(
+                            onlineState = state.onlineState.copy(
+                                activeDownload = state.onlineState.activeDownload?.copy(
+                                    progressFraction = fraction
+                                )
+                            )
+                        )
+                    }
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(activeDownload = null),
+                        userMessage = "Saved offline: ${file.name}"
+                    )
+                }
+                refreshMedia()
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        onlineState = state.onlineState.copy(
+                            activeDownload = null
+                        ),
+                        userMessage = "Download failed: ${e.localizedMessage ?: "Unknown error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshCurrentTab() {
+        if (_uiState.value.selectedTab == MainTab.ONLINE) {
+            when (_uiState.value.onlineState.selectedSubTab) {
+                OnlineSubTab.TRENDING -> loadOnlineTrending()
+                OnlineSubTab.SUBSCRIPTIONS -> loadSubscriptionFeed()
+                OnlineSubTab.SEARCH -> {
+                    val q = _uiState.value.onlineState.searchQuery
+                    if (q.isNotBlank()) submitOnlineSearch(q)
+                }
+            }
+        } else {
+            refreshMedia()
+        }
+    }
+
     fun consumeUserMessage() {
         _uiState.update { it.copy(userMessage = null) }
     }
@@ -693,6 +1112,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         compressionJob?.cancel()
+        suggestionJob?.cancel()
+        onlineSearchJob?.cancel()
+        extractStreamJob?.cancel()
+        onlineDownloadJob?.cancel()
         audioController.release()
     }
 }

@@ -84,7 +84,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (viewModel.uiState.value.activeVideo != null) {
+        val state = viewModel.uiState.value
+        if (state.activeVideo != null || state.onlineState.activeOnlineStream != null) {
             enterVideoPipMode()
         }
     }

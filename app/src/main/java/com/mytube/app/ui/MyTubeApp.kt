@@ -6,14 +6,22 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,8 +29,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -39,6 +50,8 @@ import com.mytube.app.ui.components.PlaylistNameDialog
 import com.mytube.app.ui.screens.HiddenMediaScreen
 import com.mytube.app.ui.screens.MusicScreen
 import com.mytube.app.ui.screens.NowPlayingSheet
+import com.mytube.app.ui.screens.OnlineScreen
+import com.mytube.app.ui.screens.OnlineVideoPlayerScreen
 import com.mytube.app.ui.screens.PlaylistsScreen
 import com.mytube.app.ui.screens.VideoPlayerScreen
 import com.mytube.app.ui.screens.VideosScreen
@@ -47,8 +60,10 @@ import com.mytube.app.ui.state.PlaylistDialogState
 import com.mytube.app.ui.theme.YouTubeBackground
 import com.mytube.app.ui.theme.YouTubeMusicGradientMid
 import com.mytube.app.ui.theme.YouTubeMusicGradientTop
+import com.mytube.app.ui.theme.YouTubeRed
 import com.mytube.app.ui.theme.YouTubeSurfaceElevated
 import com.mytube.app.ui.theme.YouTubeTextPrimary
+import com.mytube.app.ui.theme.YouTubeTextSecondary
 import com.mytube.app.viewmodel.MainViewModel
 
 @Composable
@@ -80,188 +95,210 @@ fun MyTubeApp(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (!uiState.hasStoragePermission) {
-            PermissionScreen(
-                videosFolderPath = uiState.videosFolderPath,
-                audioFolderPath = uiState.audioFolderPath,
-                onRequestPermissions = onRequestRuntimePermissions,
-                onOpenAllFilesSettings = onOpenAllFilesSettings
+        val musicBackground = Brush.verticalGradient(
+            colors = listOf(
+                YouTubeMusicGradientTop,
+                YouTubeMusicGradientMid,
+                YouTubeBackground,
+                YouTubeBackground
             )
+        )
+        val rootModifier = if (uiState.selectedTab == MainTab.SYSTEM_AUDIO) {
+            Modifier.fillMaxSize().background(musicBackground)
         } else {
-            val musicBackground = Brush.verticalGradient(
-                colors = listOf(
-                    YouTubeMusicGradientTop,
-                    YouTubeMusicGradientMid,
-                    YouTubeBackground,
-                    YouTubeBackground
-                )
-            )
-            val rootModifier = if (uiState.selectedTab == MainTab.SYSTEM_AUDIO) {
-                Modifier
-                    .fillMaxSize()
-                    .background(musicBackground)
-            } else {
-                Modifier
-                    .fillMaxSize()
-                    .background(YouTubeBackground)
-            }
+            Modifier.fillMaxSize().background(YouTubeBackground)
+        }
 
-            Scaffold(
-                modifier = rootModifier,
-                containerColor = Color.Transparent,
-                snackbarHost = {
-                    SnackbarHost(hostState = snackbarHostState) { data ->
-                        Snackbar(
-                            snackbarData = data,
-                            containerColor = YouTubeSurfaceElevated,
-                            contentColor = YouTubeTextPrimary
-                        )
-                    }
-                },
-                topBar = {
-                    AppTopBar(
-                        selectedTab = uiState.selectedTab,
-                        isSearchExpanded = uiState.isSearchExpanded,
-                        searchQuery = uiState.searchQuery,
-                        isRefreshing = uiState.isRefreshing,
-                        onSearchExpandedChange = viewModel::setSearchExpanded,
-                        onSearchQueryChange = viewModel::updateSearchQuery,
-                        onRefreshClick = viewModel::refreshMedia
+        Scaffold(
+            modifier = rootModifier,
+            containerColor = Color.Transparent,
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = YouTubeSurfaceElevated,
+                        contentColor = YouTubeTextPrimary
                     )
-                },
-                bottomBar = {
-                    Column {
-                        AnimatedVisibility(
-                            visible = uiState.audioPlayback.hasActiveTrack,
-                            enter = slideInVertically { it } + fadeIn(),
-                            exit = slideOutVertically { it } + fadeOut()
-                        ) {
-                            MiniMusicPlayer(
-                                playbackState = uiState.audioPlayback,
-                                onExpandClick = { viewModel.setNowPlayingExpanded(true) },
-                                onPlayPauseClick = viewModel.audioController::togglePlayPause,
-                                onNextClick = viewModel.audioController::skipNext,
-                                onCloseClick = viewModel.audioController::stopAndClear
-                            )
-                        }
-
-                        MyTubeBottomNavBar(
-                            selectedTab = uiState.selectedTab,
-                            videoCount = uiState.visibleVideos.size,
-                            musicCount = uiState.visibleAudios.size,
-                            hiddenCount = uiState.hiddenCount,
-                            playlistCount = uiState.playlists.size,
-                            onSelectTab = viewModel::selectTab
+                }
+            },
+            topBar = {
+                AppTopBar(
+                    selectedTab = uiState.selectedTab,
+                    isSearchExpanded = uiState.isSearchExpanded,
+                    searchQuery = uiState.searchQuery,
+                    isRefreshing = if (uiState.selectedTab == MainTab.ONLINE) {
+                        uiState.onlineState.isLoadingTrending || uiState.onlineState.isLoadingSubscriptions
+                    } else {
+                        uiState.isRefreshing
+                    },
+                    onSearchExpandedChange = viewModel::setSearchExpanded,
+                    onSearchQueryChange = viewModel::updateSearchQuery,
+                    onRefreshClick = viewModel::refreshCurrentTab
+                )
+            },
+            bottomBar = {
+                Column {
+                    AnimatedVisibility(
+                        visible = uiState.audioPlayback.hasActiveTrack,
+                        enter = slideInVertically { it } + fadeIn(),
+                        exit = slideOutVertically { it } + fadeOut()
+                    ) {
+                        MiniMusicPlayer(
+                            playbackState = uiState.audioPlayback,
+                            onExpandClick = { viewModel.setNowPlayingExpanded(true) },
+                            onPlayPauseClick = viewModel.audioController::togglePlayPause,
+                            onNextClick = viewModel.audioController::skipNext,
+                            onCloseClick = viewModel.audioController::stopAndClear
                         )
                     }
+
+                    MyTubeBottomNavBar(
+                        selectedTab = uiState.selectedTab,
+                        videoCount = uiState.visibleVideos.size,
+                        musicCount = uiState.visibleAudios.size,
+                        hiddenCount = uiState.hiddenCount,
+                        playlistCount = uiState.playlists.size,
+                        onSelectTab = viewModel::selectTab
+                    )
                 }
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    when (uiState.selectedTab) {
-                        MainTab.SYSTEM_VIDEOS -> {
-                            VideosScreen(
-                                videos = uiState.filteredVideos,
-                                folders = uiState.videoFolders,
-                                selectedFolder = uiState.selectedVideoFolder,
-                                searchQuery = uiState.searchQuery,
-                                videosFolderPath = uiState.videosFolderPath,
-                                onSelectFolder = viewModel::selectVideoFolder,
-                                onVideoClick = { viewModel.openVideo(it) },
-                                onAddToPlaylist = viewModel::requestAddVideoToPlaylist,
-                                onCompressVideo = viewModel::requestCompressVideo,
-                                onHideVideo = viewModel::hideVideo,
-                                onDeleteVideo = viewModel::requestDeleteVideo,
-                                onRefreshClick = viewModel::refreshMedia
-                            )
-                        }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when {
+                    // Online section works independently without needing offline storage permissions
+                    uiState.selectedTab == MainTab.ONLINE -> {
+                        OnlineScreen(
+                            state = uiState.onlineState,
+                            onSelectSubTab = viewModel::selectOnlineSubTab,
+                            onRefreshTrending = viewModel::loadOnlineTrending,
+                            onRefreshSubscriptions = viewModel::loadSubscriptionFeed,
+                            onUnsubscribeChannel = viewModel::unsubscribeChannel,
+                            onSearchQueryChange = viewModel::updateOnlineSearchQuery,
+                            onSubmitSearch = viewModel::submitOnlineSearch,
+                            onVideoClick = viewModel::openOnlineVideo,
+                            onDownloadClick = { video, format ->
+                                if (!uiState.hasStoragePermission) {
+                                    onOpenAllFilesSettings()
+                                } else {
+                                    viewModel.downloadOnlineVideoItem(video, format)
+                                }
+                            }
+                        )
+                    }
 
-                        MainTab.SYSTEM_AUDIO -> {
-                            MusicScreen(
-                                audios = uiState.filteredAudios,
-                                folders = uiState.audioFolders,
-                                selectedFolder = uiState.selectedAudioFolder,
-                                activeTrackId = uiState.audioPlayback.currentTrack?.id,
-                                isPlaying = uiState.audioPlayback.isPlaying,
-                                searchQuery = uiState.searchQuery,
-                                audioFolderPath = uiState.audioFolderPath,
-                                onSelectFolder = viewModel::selectAudioFolder,
-                                onTrackClick = { viewModel.playAudio(it) },
-                                onAddToPlaylist = viewModel::requestAddAudioToPlaylist,
-                                onCompressTrack = viewModel::requestCompressAudio,
-                                onHideTrack = viewModel::hideAudio,
-                                onDeleteTrack = viewModel::requestDeleteAudio,
-                                onPlayAllClick = {
-                                    val list = uiState.filteredAudios
-                                    if (list.isNotEmpty()) {
-                                        if (uiState.audioPlayback.shuffleEnabled) {
-                                            viewModel.audioController.toggleShuffle()
-                                        }
-                                        viewModel.playAudio(list.first(), list)
+                    !uiState.hasStoragePermission -> {
+                        PermissionScreen(
+                            videosFolderPath = uiState.videosFolderPath,
+                            audioFolderPath = uiState.audioFolderPath,
+                            onRequestPermissions = onRequestRuntimePermissions,
+                            onOpenAllFilesSettings = onOpenAllFilesSettings
+                        )
+                    }
+
+                    uiState.selectedTab == MainTab.SYSTEM_VIDEOS -> {
+                        VideosScreen(
+                            videos = uiState.filteredVideos,
+                            folders = uiState.videoFolders,
+                            selectedFolder = uiState.selectedVideoFolder,
+                            searchQuery = uiState.searchQuery,
+                            videosFolderPath = uiState.videosFolderPath,
+                            onSelectFolder = viewModel::selectVideoFolder,
+                            onVideoClick = { viewModel.openVideo(it) },
+                            onAddToPlaylist = viewModel::requestAddVideoToPlaylist,
+                            onCompressVideo = viewModel::requestCompressVideo,
+                            onHideVideo = viewModel::hideVideo,
+                            onDeleteVideo = viewModel::requestDeleteVideo,
+                            onRefreshClick = viewModel::refreshMedia
+                        )
+                    }
+
+                    uiState.selectedTab == MainTab.SYSTEM_AUDIO -> {
+                        MusicScreen(
+                            audios = uiState.filteredAudios,
+                            folders = uiState.audioFolders,
+                            selectedFolder = uiState.selectedAudioFolder,
+                            activeTrackId = uiState.audioPlayback.currentTrack?.id,
+                            isPlaying = uiState.audioPlayback.isPlaying,
+                            searchQuery = uiState.searchQuery,
+                            audioFolderPath = uiState.audioFolderPath,
+                            onSelectFolder = viewModel::selectAudioFolder,
+                            onTrackClick = { viewModel.playAudio(it) },
+                            onAddToPlaylist = viewModel::requestAddAudioToPlaylist,
+                            onCompressTrack = viewModel::requestCompressAudio,
+                            onHideTrack = viewModel::hideAudio,
+                            onDeleteTrack = viewModel::requestDeleteAudio,
+                            onPlayAllClick = {
+                                val list = uiState.filteredAudios
+                                if (list.isNotEmpty()) {
+                                    if (uiState.audioPlayback.shuffleEnabled) {
+                                        viewModel.audioController.toggleShuffle()
                                     }
-                                },
-                                onShufflePlayClick = {
-                                    val list = uiState.filteredAudios
-                                    if (list.isNotEmpty()) {
-                                        if (!uiState.audioPlayback.shuffleEnabled) {
-                                            viewModel.audioController.toggleShuffle()
-                                        }
-                                        viewModel.playAudio(list.random(), list)
+                                    viewModel.playAudio(list.first(), list)
+                                }
+                            },
+                            onShufflePlayClick = {
+                                val list = uiState.filteredAudios
+                                if (list.isNotEmpty()) {
+                                    if (!uiState.audioPlayback.shuffleEnabled) {
+                                        viewModel.audioController.toggleShuffle()
                                     }
-                                },
-                                onRefreshClick = viewModel::refreshMedia
-                            )
-                        }
+                                    viewModel.playAudio(list.random(), list)
+                                }
+                            },
+                            onRefreshClick = viewModel::refreshMedia
+                        )
+                    }
 
-                        MainTab.HIDDEN_MEDIA -> {
-                            HiddenMediaScreen(
-                                hiddenVideos = uiState.filteredHiddenVideos,
-                                hiddenAudios = uiState.filteredHiddenAudios,
-                                selectedFilter = uiState.hiddenFilter,
-                                activeAudioId = uiState.audioPlayback.currentTrack?.id,
-                                isAudioPlaying = uiState.audioPlayback.isPlaying,
-                                searchQuery = uiState.searchQuery,
-                                onSelectFilter = viewModel::selectHiddenFilter,
-                                onVideoClick = { viewModel.openVideo(it, uiState.hiddenVideos) },
-                                onAudioClick = { viewModel.playAudio(it, uiState.hiddenAudios) },
-                                onAddVideoToPlaylist = viewModel::requestAddVideoToPlaylist,
-                                onAddAudioToPlaylist = viewModel::requestAddAudioToPlaylist,
-                                onCompressVideo = viewModel::requestCompressVideo,
-                                onCompressAudio = viewModel::requestCompressAudio,
-                                onUnhideVideo = viewModel::unhideVideo,
-                                onUnhideAudio = viewModel::unhideAudio,
-                                onDeleteVideo = viewModel::requestDeleteVideo,
-                                onDeleteAudio = viewModel::requestDeleteAudio
-                            )
-                        }
+                    uiState.selectedTab == MainTab.HIDDEN_MEDIA -> {
+                        HiddenMediaScreen(
+                            hiddenVideos = uiState.filteredHiddenVideos,
+                            hiddenAudios = uiState.filteredHiddenAudios,
+                            selectedFilter = uiState.hiddenFilter,
+                            activeAudioId = uiState.audioPlayback.currentTrack?.id,
+                            isAudioPlaying = uiState.audioPlayback.isPlaying,
+                            searchQuery = uiState.searchQuery,
+                            onSelectFilter = viewModel::selectHiddenFilter,
+                            onVideoClick = { viewModel.openVideo(it, uiState.hiddenVideos) },
+                            onAudioClick = { viewModel.playAudio(it, uiState.hiddenAudios) },
+                            onAddVideoToPlaylist = viewModel::requestAddVideoToPlaylist,
+                            onAddAudioToPlaylist = viewModel::requestAddAudioToPlaylist,
+                            onCompressVideo = viewModel::requestCompressVideo,
+                            onCompressAudio = viewModel::requestCompressAudio,
+                            onUnhideVideo = viewModel::unhideVideo,
+                            onUnhideAudio = viewModel::unhideAudio,
+                            onDeleteVideo = viewModel::requestDeleteVideo,
+                            onDeleteAudio = viewModel::requestDeleteAudio
+                        )
+                    }
 
-                        MainTab.MY_PLAYLISTS -> {
-                            PlaylistsScreen(
-                                playlists = uiState.playlists,
-                                selectedPlaylist = uiState.selectedPlaylist,
-                                allVideos = uiState.allVideos,
-                                allAudios = uiState.allAudios,
-                                onCreatePlaylistClick = viewModel::openCreatePlaylistDialog,
-                                onSelectPlaylist = viewModel::selectPlaylist,
-                                onRenamePlaylistClick = viewModel::openRenamePlaylistDialog,
-                                onDeletePlaylistClick = viewModel::openDeletePlaylistDialog,
-                                onPlayPlaylist = viewModel::playPlaylist,
-                                onRemoveRefFromPlaylist = viewModel::removeItemFromPlaylist
-                            )
-                        }
+                    uiState.selectedTab == MainTab.MY_PLAYLISTS -> {
+                        PlaylistsScreen(
+                            playlists = uiState.playlists,
+                            selectedPlaylist = uiState.selectedPlaylist,
+                            allVideos = uiState.allVideos,
+                            allAudios = uiState.allAudios,
+                            onCreatePlaylistClick = viewModel::openCreatePlaylistDialog,
+                            onSelectPlaylist = viewModel::selectPlaylist,
+                            onRenamePlaylistClick = viewModel::openRenamePlaylistDialog,
+                            onDeletePlaylistClick = viewModel::openDeletePlaylistDialog,
+                            onPlayPlaylist = viewModel::playPlaylist,
+                            onRemoveRefFromPlaylist = viewModel::removeItemFromPlaylist
+                        )
                     }
                 }
             }
         }
 
-        // Expandable YouTube Music Now Playing overlay (with horizontal + upward swipe gestures)
+        // Expandable YouTube Music Now Playing overlay
         AnimatedVisibility(
             visible = uiState.isNowPlayingExpanded &&
                 uiState.audioPlayback.hasActiveTrack &&
-                uiState.activeVideo == null,
+                uiState.activeVideo == null &&
+                uiState.onlineState.activeOnlineStream == null,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -281,7 +318,7 @@ fun MyTubeApp(
             )
         }
 
-        // Full-screen custom YouTube Video Player overlay
+        // Offline Video Player overlay
         val activeVideo = uiState.activeVideo
         if (activeVideo != null) {
             VideoPlayerScreen(
@@ -295,6 +332,77 @@ fun MyTubeApp(
                 onEnterPipMode = onEnterPipMode,
                 onClose = viewModel::closeVideoPlayer
             )
+        }
+
+        // Online Ad-Free Streaming Player overlay (MergingMediaSource 1080p+, Subscribe, Background Play, Download)
+        val activeOnline = uiState.onlineState.activeOnlineStream
+        if (activeOnline != null) {
+            OnlineVideoPlayerScreen(
+                streamData = activeOnline,
+                isSubscribed = uiState.onlineState.isChannelSubscribed(activeOnline.channelUrl),
+                isInPipMode = uiState.isInPipMode,
+                onToggleSubscribe = { viewModel.toggleChannelSubscription(activeOnline) },
+                onBackgroundPlay = { pos -> viewModel.switchOnlineToBackgroundPlay(activeOnline, pos) },
+                onDownloadFormat = { format ->
+                    if (!uiState.hasStoragePermission) {
+                        onOpenAllFilesSettings()
+                    } else {
+                        viewModel.downloadOnlineStream(activeOnline, format)
+                    }
+                },
+                onSelectRelatedVideo = viewModel::openOnlineVideo,
+                onDownloadRelatedVideo = { related, format ->
+                    if (!uiState.hasStoragePermission) {
+                        onOpenAllFilesSettings()
+                    } else {
+                        viewModel.downloadOnlineVideoItem(related, format)
+                    }
+                },
+                onEnterPipMode = onEnterPipMode,
+                onClose = viewModel::closeOnlinePlayer
+            )
+        }
+
+        // Stream extraction loading dialog
+        if (uiState.onlineState.isExtractingStream) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable(enabled = false) {},
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 32.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(YouTubeSurfaceElevated)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = YouTubeRed)
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Loading ad-free stream...",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = YouTubeTextPrimary
+                    )
+                    uiState.onlineState.extractingVideoTitle?.let { t ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = t,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = YouTubeTextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = viewModel::dismissOnlineStreamExtraction) {
+                        Text("Cancel", color = YouTubeRed)
+                    }
+                }
+            }
         }
 
         // Add to Playlist multi-select sheet

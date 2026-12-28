@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -67,7 +69,16 @@ fun MyTubeBottomNavBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             BottomNavItem(
-                label = "Videos ($videoCount)",
+                label = "Online",
+                selected = selectedTab == MainTab.ONLINE,
+                selectedIcon = Icons.Rounded.Explore,
+                unselectedIcon = Icons.Outlined.Explore,
+                selectedTint = YouTubeRed,
+                onClick = { onSelectTab(MainTab.ONLINE) },
+                modifier = Modifier.weight(1f)
+            )
+            BottomNavItem(
+                label = if (videoCount > 0) "Videos ($videoCount)" else "Videos",
                 selected = selectedTab == MainTab.SYSTEM_VIDEOS,
                 selectedIcon = Icons.Rounded.PlayCircle,
                 unselectedIcon = Icons.Outlined.PlayCircle,
@@ -76,7 +87,7 @@ fun MyTubeBottomNavBar(
                 modifier = Modifier.weight(1f)
             )
             BottomNavItem(
-                label = "Music ($musicCount)",
+                label = if (musicCount > 0) "Music ($musicCount)" else "Music",
                 selected = selectedTab == MainTab.SYSTEM_AUDIO,
                 selectedIcon = Icons.Rounded.MusicNote,
                 unselectedIcon = Icons.Outlined.MusicNote,
@@ -94,7 +105,7 @@ fun MyTubeBottomNavBar(
                 modifier = Modifier.weight(1f)
             )
             BottomNavItem(
-                label = if (playlistCount > 0) "Playlists ($playlistCount)" else "Playlists",
+                label = if (playlistCount > 0) "Lists ($playlistCount)" else "Lists",
                 selected = selectedTab == MainTab.MY_PLAYLISTS,
                 selectedIcon = Icons.AutoMirrored.Rounded.PlaylistPlay,
                 unselectedIcon = Icons.AutoMirrored.Outlined.PlaylistPlay,
@@ -127,7 +138,7 @@ private fun BottomNavItem(
                 indication = null,
                 onClick = onClick
             )
-            .padding(vertical = 6.dp, horizontal = 2.dp),
+            .padding(vertical = 6.dp, horizontal = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -135,7 +146,7 @@ private fun BottomNavItem(
             imageVector = if (selected) selectedIcon else unselectedIcon,
             contentDescription = label,
             tint = iconTint,
-            modifier = Modifier.size(23.dp)
+            modifier = Modifier.size(22.dp)
         )
         Spacer(modifier = Modifier.height(3.dp))
         Text(

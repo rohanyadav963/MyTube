@@ -144,6 +144,59 @@ class AudioPlayerController(context: Context) {
         }
     }
 
+    /**
+     * Streams an online video's audio track through [AudioPlaybackService] for background play
+     * with lock-screen controls, notification metadata, and the persistent mini-player.
+     */
+    fun playOnlineAudio(
+        streamId: String,
+        title: String,
+        channelName: String,
+        artworkUrl: String?,
+        audioStreamUrl: String,
+        durationMs: Long,
+        startPositionMs: Long = 0L
+    ) {
+        val onlineItem = AudioItem(
+            id = streamId,
+            title = title,
+            fileName = title,
+            filePath = audioStreamUrl,
+            coverArtPath = null,
+            durationMs = durationMs,
+            formattedDuration = com.mytube.app.util.FormatUtils.formatDuration(durationMs),
+            fileSizeBytes = 0L,
+            formattedSize = "Online",
+            lastModifiedMs = System.currentTimeMillis(),
+            artist = channelName,
+            albumArtUri = artworkUrl,
+            folderName = "Online"
+        )
+        currentQueue = listOf(onlineItem)
+        queueLookup.clear()
+        queueLookup[onlineItem.id] = onlineItem
+
+        val metadataBuilder = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(channelName)
+            .setDisplayTitle(title)
+        artworkUrl?.takeIf { it.isNotBlank() }?.let { metadataBuilder.setArtworkUri(Uri.parse(it)) }
+
+        val mediaItem = MediaItem.Builder()
+            .setMediaId(streamId)
+            .setUri(Uri.parse(audioStreamUrl))
+            .setMediaMetadata(metadataBuilder.build())
+            .build()
+
+        scope.launch {
+            val player = awaitController() ?: return@launch
+            player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
+            player.prepare()
+            player.play()
+            syncStateFromPlayer()
+        }
+    }
+
     fun playQueueItem(track: AudioItem) {
         scope.launch {
             val player = awaitController() ?: return@launch
