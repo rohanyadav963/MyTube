@@ -11,7 +11,7 @@ import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.linkhandler.ChannelTabs
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -106,7 +106,7 @@ class OnlineMediaRepository {
             .filter { it.isUrl && it.content.isNotBlank() }
             .sortedWith(
                 compareByDescending<AudioStream> {
-                    it.format == MediaFormat.M4A || it.format == MediaFormat.MP4_DASH
+                    it.format == MediaFormat.M4A || it.format == MediaFormat.MP3
                 }
                     .thenByDescending { it.averageBitrate }
             )
