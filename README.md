@@ -4,17 +4,19 @@ Modern offline native Android media player built with **Kotlin**, **Jetpack Comp
 
 ## Direct Downloads
 
-- **Android APK v2.0.1 (`4.4 MB`):** [Download mytube.apk](https://github.com/rohanyadav963/MyTube/raw/main/mytube.apk)
+- **Android APK v2.1.0 (`4.4 MB`):** [Download mytube.apk](https://github.com/rohanyadav963/MyTube/raw/main/mytube.apk)
 - **Full Source Code ZIP:** [Download main.zip](https://github.com/rohanyadav963/MyTube/archive/refs/heads/main.zip)
 
 ## Features
 
-- **Online / Watch (100% Ad-Free)** — Dedicated `Online` tab powered by `NewPipeExtractor v0.27.1` + `OkHttp`:
-  - **Trending (India `IN`)** feed in native 16:9 YouTube cards.
+- **Online / Watch (100% Ad-Free + Hybrid Shield)** — Dedicated `Online` tab powered by `NewPipeExtractor v0.27.1` + `OkHttp` + invisible `HybridWebViewExtractor`:
+  - **Trending (India `IN`)** feed in native 16:9 YouTube cards with background `LruCache` stream pre-fetching (`StreamCacheManager`).
+  - **Music (Online YT Music)** sub-tab using NewPipe's `music_songs` filter for direct audio-only streaming into the YT Music player with background playback and one-tap download.
   - **Subscriptions** stored locally in **Room** (`SubscribedChannelEntity`) without Google login.
   - **Search** with real-time autocomplete suggestions (`getSuggestionExtractor`).
-  - Adaptive **1080p+** streaming via Media3 **`MergingMediaSource`**, inheriting the `0.5x–4x` speed slider, left-hold `2x` reverse / right-hold `2x` forward, custom seekbar, and `5s` auto-hide controls.
-  - **Background Play** via `MediaSessionService` with lock-screen controls & sticky mini-player.
+  - Adaptive **1080p+** streaming via Media3 **`MergingMediaSource`** on a single shared persistent `ExoPlayer` (`SharedPlayerManager`), inheriting the `0.5x–4x` speed slider, left-hold `2x` reverse / right-hold `2x` forward, custom seekbar, and `5s` auto-hide controls.
+  - **Invisible Hybrid Brave-Style Shield** (`AdShieldInterceptor` + off-screen `1x1` `WebView`): auto-syncs lightweight EasyList/host filter rules every 24 hours (with bundled offline fallback) and sniffs clean `googlevideo.com/videoplayback` URLs straight into native `ExoPlayer` if NewPipe fails or throttles.
+  - **Draggable Floating Video Mini-Player & True Background Play** via unified foreground `MediaSessionService` (`AudioPlaybackService`) with lock-screen controls and System PiP for both Online/Offline Videos and YT Music.
   - Optional one-tap **Download** (Video `.mp4` + `.jpg` to `Download/YouTube_Videos/`, Audio + `.jpg` to `Download/YouTube_Audio/`).
 - **System Videos (`MyTube`)** — Scans all accessible device videos (including `Download/YouTube_Videos/` with matching `.jpg` thumbnails), folder filter chips, real-time search, red watch-progress bars, and cached video frame thumbnails.
 - **System Audio (`MyTube Music`)** — Scans all accessible device audio (including `Download/YouTube_Audio/` with matching `.jpg` cover art), dark-red vertical gradient UI, `Play all` / `Shuffle`, background playback via `MediaSessionService`, notification/lock-screen controls, and persistent sticky mini-player.
